@@ -4,6 +4,8 @@ To get started, open the PMXWeave folder as your AI agent’s workspace.
 
 To expand the NONMEM/mrgsolve library, simply add your model files to the corresponding template folder.
 
+To use your own report templates, simply ask your AI agent to replace current template with your own ones.
+
 ## Runtime setup
 
 Agents can quickly draft models directly in chat without an R runtime. Report generation requires the R dependencies and a configured queue worker, which can run locally.
