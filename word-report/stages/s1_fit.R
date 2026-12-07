@@ -46,10 +46,8 @@ if (status == 3) {
 if (status != 0) stop("S1: run_pipeline.R exited ", status,
                       " - the gate is NOT written; fix the fit, do not retry.", call. = FALSE)
 
-# The fit is now final, so the frozen downstream artifacts are stale: clear s2..s5 BEFORE writing the
-# new s1 gate. This used to happen on entry, which meant every s1 attempt - including one that stopped on
-# its job budget and produced nothing new - threw away the downstream gates of a finished report.
+# Invalidate downstream after the search checkpoint is complete.
 stage_invalidate(c("s1c", "s2", "s3", "s4", "s5"))
-pmx_covariance_state("PENDING","SCM selection and parameter estimates complete; final uncertainty pending")
+pmx_covariance_state("PENDING","SCM comparison, RSE selection and estimates complete; final report uncertainty pending")
 stage_close("s1", inputs = need, outputs = stage_outputs("s1", FAM),
             note = paste("family", FAM, "| estimates complete; uncertainty pending; search checkpoint preserved"))

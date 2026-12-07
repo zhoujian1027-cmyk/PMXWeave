@@ -19,6 +19,8 @@ output:
 .cpu_path <- .cpu_paths[file.exists(.cpu_paths)][1]
 if(is.na(.cpu_path)) stop("PMX_CPU_TOOLKIT_REQUIRED: complete reusable toolkit required")
 source(.cpu_path)
+source(file.path(dirname(.cpu_path),"..","analyses_template","tools","model_contract.R"))
+source(file.path(dirname(.cpu_path),"ppk_report_support.R"),local=TRUE)
 pmx_cpu_setup(threads=1L)
 
 knitr::opts_chunk$set(error=FALSE,
@@ -62,18 +64,6 @@ suppressPackageStartupMessages({
 ```
 
 ```{r load-estimates, include=FALSE}
-pmx_input <- function(nm, what = "report input", required = TRUE) {
-  if(grepl("_data[.]csv$",nm) && nzchar(Sys.getenv("PMX_DATA",""))) return(Sys.getenv("PMX_DATA"))
-  cand <- c(file.path("02_html", nm), nm, file.path("..", "02_html", nm), file.path("..", nm))
-  hit <- cand[file.exists(cand)]
-  if (length(hit)) return(hit[1])
-  if (required) stop(what, " not found: ", nm,
-                     "\n  looked in: ", paste(unique(cand), collapse = ", "),
-                     "\n  stage 2 (s2_freeze.R) writes <fam>_estimates.zip and <fam>_scm_final.zip",
-                     " into 02_html/; the model .cpp files and the dataset live beside it",
-                     call. = FALSE)
-  NA_character_
-}
 SCM_FINAL <- pmx_input("ppk_scm_final.zip", "stage-2 SCM fit archive", required = FALSE)
 use_scm <- USE_SCM_FINAL && !is.na(SCM_FINAL)
 fit <- nlmixr2save::loadFit(sub("\\.zip$", "", if (use_scm) SCM_FINAL else
@@ -81,11 +71,6 @@ fit <- nlmixr2save::loadFit(sub("\\.zip$", "", if (use_scm) SCM_FINAL else
 CPP_SIM <- pmx_input("final_model.cpp", "mrgsolve translation of the final model")
 CPP_EBE <- pmx_input("ppk_ebe.cpp", "EBE exposure simulator")
 # S2 simulator sources are immutable gate artifacts. Rendering updates private copies.
-private_simulator <- function(path) {
-  destination <- tempfile("pmx_sim_",fileext=".cpp")
-  if(!file.copy(path,destination)) stop("Cannot stage frozen simulator")
-  destination
-}
 CPP_SIM <- private_simulator(CPP_SIM)
 CPP_EBE <- private_simulator(CPP_EBE)
 
@@ -104,6 +89,13 @@ fixef_clean <- local({
 
 frozen_path <- pmx_input("artifacts/s2/final.rds","frozen SCM record",required=FALSE)
 frozen_search <- if(!is.na(frozen_path)) readRDS(frozen_path)$search else NULL
+fit_spec <- frozen_search$data_spec
+if(is.null(fit_spec)) fit_spec <- pmx_fit_metadata()$spec
+fit_time_label <- pmx_fit_time_label(fit_spec)
+pk_unit <- unique(na.omit(fit_spec$unit[which(toupper(fit_spec$variable)=="DV")]))
+pk_unit <- pk_unit[nzchar(pk_unit)]
+PK_YLAB <- if(length(pk_unit)==1L) paste0("Concentration (",pk_unit,")") else "Concentration"
+
 scm_cov <- unique(toupper(c(tryCatch(as.character(fit$muRefCovariateDataFrame$covariate),error=function(e) character()),
   unlist(lapply(frozen_search$added,function(group) vapply(group,function(e) e$cov,""))))))
 SCM_CPP_MAP <- c(vc = "VC", cl = "CL")
@@ -133,6 +125,7 @@ source(pmx_shared_src("report_aug.R"))
   p <- pmx_input("artifacts/s2/final_fitted.ctl", "frozen control stream", required = FALSE)
   if (is.na(p)) character() else readLines(p, warn = FALSE)
 }
+fixef_clean <- pmx_fixed_coefficients(fixef_clean,pmx_fixed_theta(.report_ctl))
 est_aug <- pmx_fit_natural(pmx_est_aug(fit, CPP_SIM, fixed=fixef_clean), .report_ctl)
 
 est <- list(
@@ -177,41 +170,14 @@ sample_subjects <- function(x,n=9L) {
   x[sample.int(length(x),min(n,length(x)))]
 }
 
-dose_fct <- function(x) {
-  u <- unique(as.character(x))
-  n <- suppressWarnings(as.numeric(sub("^\\s*([0-9.]+).*$", "\\1", u)))
-  factor(as.character(x), levels = if (all(!is.na(n))) u[order(n)] else sort(u))
-}
-
 vpc_panels <- function(p, ylab) {
-  pmx_fit_vpc_panels(p,ylab,log_ymin=VPC_LOG_YMIN)
-}
-
-prof_panels <- function(prof, ylab) {
-  floor_lo <- min(prof$Mean[prof$Mean > 0], na.rm = TRUE) / 2
-  prof <- prof %>%
-    mutate(lo = pmax(Mean - SD, floor_lo), hi = Mean + SD)
-  prof <- prof %>% mutate(DOSE = dose_fct(DOSE))
-  p <- ggplot(prof, aes(TIME, Mean, colour = DOSE)) +
-    geom_line() + geom_point(size = 1.6) +
-    geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.6, alpha = 0.5) +
-    labs(x = "Time (h)", y = ylab, colour = "Dose") + theme_bw()
-  gridExtra::grid.arrange(
-    p + labs(y = paste0(ylab, " (linear scale)")),
-    p + scale_y_log10() + labs(y = paste0(ylab, " (log scale)")),
-    nrow = 1)
+  pmx_fit_vpc_panels(p,ylab,log_ymin=VPC_LOG_YMIN,time_label=fit_time_label)
 }
 
 ```
 
 ```{r report-support, include=FALSE}
-report_dirs <- c(file.path(dirname(Sys.getenv("STAGES_DIR","")),"ppk_report_support.R"),
-  file.path(Sys.getenv("PMX_TOOLKIT",""),"word-report","ppk_report_support.R"),
-  file.path(dirname(.cpu_path),"ppk_report_support.R"))
-report_support <- report_dirs[file.exists(report_dirs)]
-if(!length(report_support)) stop("PPK report support missing: use the complete workspace toolkit")
-source(report_support[1])
-source(file.path(dirname(report_support[1]),"result_narrative.R"))
+source(file.path(dirname(.cpu_path),"result_narrative.R"),local=TRUE)
 report_root <- Sys.getenv("PMX_ROOT",getwd())
 current_bundle <- tryCatch(pmx_result_bundle(report_root,"ppk",pmx_input("ppk_data.csv")),error=function(e) NULL)
 current_prose <- if(is.null(current_bundle)) list() else pmx_study_prose(report_root,current_bundle)
@@ -267,6 +233,8 @@ kable(summary_tab, caption = "Dataset Summary", align = "lc")
 
 ```{r reusable-methods, results='asis'}
 methods <- pmx_fit_method_sections(if(is.null(current_bundle)) list() else current_bundle$result)
+methods[["4.1 Software and strategy"]] <- c(methods[["4.1 Software and strategy"]],current_prose$Methods)
+methods[["4.3.2 Final model development"]] <- c(methods[["4.3.2 Final model development"]],current_prose$CovariateAnalysis)
 for(title in names(methods)) {
   cat("\n\n## ",sub("^[0-9.]+ +","",title),"\n\n",sep="")
   cat(paste(methods[[title]],collapse="\n\n"),"\n\n")
@@ -296,7 +264,7 @@ fit_result_text("5.1 Data")
 prof <- df %>% filter(EVID == 0) %>% group_by(DOSE, ADY, TIME) %>%
   summarise(n = dplyr::n(), Mean = mean(DV, na.rm = TRUE),
             SD = sd(DV, na.rm = TRUE), .groups = "drop")
-prof_panels(prof, "Concentration (ng/mL)")
+prof_panels(prof, PK_YLAB)
 ```
 
 ## 1.2 Sample Distribution
@@ -384,15 +352,14 @@ if(!is.null(screen_file) && length(screen_file) && file.exists(screen_file)) {
       Selected=if("selected" %in% names(h)) ifelse(h$selected,"Yes","") else "",
       Status=status,Reason=error,check.names=FALSE)
     print(kable(show,caption="Candidate model screening history for base model selection",row.names=FALSE))
-    cat("\nBIC rankings apply within a screening round on the same data and fitting settings. Legacy/unknown BIC conventions must not be compared with native likelihood BIC. Failed, cancelled and unstarted slots have no estimates.\n")
   }
 }
 ```
 
-```{r base-param-table}
-if(is.null(frozen_search$base)) stop("Frozen base fit is required for its parameter table")
-pmx_fit_kable(pmx_fit_parameter_table(frozen_search$base,frozen_search$initial_ctl),
-  "Base model parameter estimates")
+
+```{r base-param-table, results='asis'}
+parameter_tables <- pmx_fit_report_tables(frozen_search)
+pmx_fit_emit_tables(parameter_tables$base)
 ```
 
 # 3. Parameter Estimates
@@ -401,9 +368,9 @@ pmx_fit_kable(pmx_fit_parameter_table(frozen_search$base,frozen_search$initial_c
 fit_result_text("5.4 Final model")
 ```
 
-```{r param-table}
-all_tab <- pmx_fit_parameter_table(fit,if(!is.null(frozen_search$ctl)) frozen_search$ctl else character(),frozen_search$added)
-pmx_fit_kable(all_tab,"Population Parameter Estimates")
+```{r param-table, results='asis'}
+for(note in parameter_tables$final_note) cat("\n\n",note,"\n\n",sep="")
+pmx_fit_emit_tables(parameter_tables$final)
 ```
 
 ## 3.1 Bootstrap Confidence Intervals
@@ -437,34 +404,7 @@ if (SHOW_BOOTSTRAP && file.exists("ppk_bootstrap.zip")) {
 fit_result_text("5.3 Covariate selection")
 ```
 
-```{r scm-report}
-if (SHOW_SCM) {
-  frozen_record <- pmx_input("artifacts/s2/final.rds", "frozen SCM record", required = FALSE)
-  rec <- if (!is.na(frozen_record)) readRDS(frozen_record)$search$rec else NULL
-  if (is.null(rec)) {
-    legacy_record <- pmx_input("ppk_scm_record.csv", "SCM record", required = FALSE)
-    if (!is.na(legacy_record)) rec <- read.csv(legacy_record, check.names = FALSE)
-  }
-  if (!is.null(rec) && nrow(rec)) {
-    fields <- if ("Model" %in% names(rec))
-      c("Step", "Model", "BIC", "Estimate", "Decision") else
-      c("step", "searchType", "covar", "var", "objf", "deltObjf",
-        "AIC", "BIC", "qchisqr", "pchisqr", "included")
-    display <- pmx_fit_scm_display(rec[, intersect(fields, names(rec)), drop = FALSE])
-    display[] <- lapply(display, function(x) {
-      if (anyNA(x)) { x <- as.character(x); x[is.na(x)] <- "" }
-      x
-    })
-    print(kable(display, digits = 4,
-                caption = "Covariate search run record (forward and backward steps)"))
-    if ("Decision" %in% names(rec) && any(rec$Decision == "Fit failed", na.rm = TRUE))
-      cat("Failed fits were excluded from model comparisons. Blank cells do not represent zero.\n")
-    if (exists("use_scm") && use_scm)
-      cat("The analysis model of this report already includes the kept effects",
-          "(their sizes are in the parameter table above).\n")
-  }
-}
-```
+
 
 # 4. Steady-State Exposure from the EBEs
 
@@ -526,7 +466,7 @@ expo_long <- expo_long %>% mutate(
   SEX_G = pmx_fit_category_group("SEX",SEX),
   RACE_G = pmx_fit_category_group("RACE",RACE))
 
-EXPO_YLAB <- "Drug concentration (ng/mL)"
+EXPO_YLAB <- PK_YLAB
 EXPO_XLAB <- stats::setNames(var_labels[c("SEX","RACE","AGE","BW","BMI","ALB","CRCL")],
   c("SEX_G","RACE_G","AGE_G","BW_G","BMI_G","ALB_G","CRCL_G"))
 EXPO_SECTION <- c(SEX_G="5.6.1 Sex",RACE_G="5.6.2 Race",
@@ -546,24 +486,22 @@ pmx_fit_show_covariate_figures(EXPO_PLOTS,EXPO_SECTION,EXPO_XLAB,fit_result_text
 
 ```{r diagnostics-interpretation, results='asis'}
 fit_result_text("5.5 Model evaluation")
-for(note in pmx_fit_optimization_note(fit)) cat("\n\n",note,"\n\n",sep="")
-```
-## CWRES Diagnostics
-
-```{r cwres-diagnostics, results='asis', fig.width=10, fig.height=7, fig.cap="PK CWRES diagnostics"}
-panels <- pmx_fit_residual_plots(est$aug,role="PK",ylab="Drug concentration")
-if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=2) else cat("\nNative CWRES are unavailable; the CWRES diagnostic is omitted.\n")
 ```
 
 ## 5.1 Goodness-of-Fit
 
 ```{r gof, fig.width=12, fig.height=8, fig.cap="PK observed versus population and individual predictions"}
-panels <- pmx_fit_gof_plots(est$aug,NULL,"PK","Drug concentration",extra=FALSE)
+panels <- pmx_fit_gof_plots(est$aug,NULL,"PK","Drug concentration",extra=FALSE,time_label=fit_time_label)
 if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=2)
 ```
 
+```{r gof-cwres, results='asis', fig.width=10, fig.height=4, fig.cap="PK CWRES diagnostics versus population prediction and time"}
+panels <- pmx_fit_residual_plots(est$aug,NULL,"PK","Drug concentration",time_label=fit_time_label)
+if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=2) else cat("\nNative CWRES were unavailable for the PK endpoint.\n")
+```
+
 ```{r gof-extra, fig.width=12, fig.height=4, fig.cap="PK weighted-residual diagnostics and fitted time profiles"}
-panels <- pmx_fit_gof_plots(est$aug,NULL,"PK","Drug concentration",extra=TRUE)
+panels <- pmx_fit_gof_plots(est$aug,NULL,"PK","Drug concentration",extra=TRUE,time_label=fit_time_label)
 if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=3)
 ```
 
@@ -581,7 +519,7 @@ ggplot(aug_sample, aes(TIME, DV)) +
   geom_line(aes(y = PRED), color = "red", linetype = 2, linewidth = 0.6) +
   scale_y_log10() +
   facet_wrap(~ ID, scales = "free_y") +
-  labs(x = "Time (h)", y = "Concentration (ng/mL)") +
+  labs(x = fit_time_label, y = PK_YLAB) +
   theme_bw() +
   theme(legend.position = "none")
 ```
@@ -649,22 +587,20 @@ if (anyNA(vpc_sim$PRED))
 
 pmx_vpc_records(vpc_obs_df,vpc_sim,VPC_NSIM)
 
-vpc <- observed(vpc_obs_df, x = time, y = DV) %>%
-  simulated(vpc_sim, y = IPRED) %>%
-  binning(bin = "jenks", nbins = 12) %>%
-  vpcstats(qpred = c(0.05, 0.5, 0.95))
+binned_vpc <- pmx_vpc_binning(vpc_obs_df,vpc_sim)
+vpc <- vpcstats(binned_vpc,qpred=c(0.05,0.5,0.95))
 
-vpc_panels(plot(vpc), "Concentration (ng/mL)")
+vpc_panels(plot(vpc), PK_YLAB)
 ```
 
 ```{r simulator-validation-note, results='asis'}
 for(note in pmx_fit_simulator_note()) cat(note,"\n\n")
+if(RUN_VPC && any(vpc_sim$IPRED<=0))
+  cat("\n\nNonpositive values from the simulated residual model remain in the percentile calculations. Read the linear panel for values outside the log axis.\n\n")
 ```
 
 ```{r pcvpc, eval=RUN_VPC, fig.width=9, fig.height=9, fig.cap="Prediction-corrected visual predictive check of PK concentrations"}
-pcvpc <- observed(vpc_obs_df, x = time, y = DV) %>%
-  simulated(vpc_sim, y = IPRED) %>%
-  binning(bin = "jenks", nbins = 14) %>%
+pcvpc <- binned_vpc %>%
   predcorrect(pred = PRED) %>%
   vpcstats(qpred = c(0.05, 0.5, 0.95))
 
@@ -673,7 +609,7 @@ vpc_panels(
     geom_point(data = as.data.frame(pcvpc$obs), aes(x = x, y = ypc),
     inherit.aes = FALSE, shape = 1, colour = "grey25",
     size = 1, alpha = 0.35)
-  , "Prediction-corrected concentration (ng/mL)")
+  , paste("Prediction-corrected",tolower(PK_YLAB)))
 ```
 
 # 6. Discussion
@@ -686,4 +622,18 @@ if(length(current_prose$Discussion)) cat(paste(current_prose$Discussion,collapse
 
 ```{r conclusions, results='asis'}
 if(length(current_prose$Conclusion)) cat(paste(current_prose$Conclusion,collapse="\n\n"),"\n")
+```
+
+# Appendix C: Run record
+
+```{r scm-report, results='asis'}
+if (SHOW_SCM) {
+  frozen_record <- pmx_input("artifacts/s2/final.rds", "frozen SCM record", required = FALSE)
+  rec <- if (!is.na(frozen_record)) readRDS(frozen_record)$search$rec else NULL
+  if (is.null(rec)) {
+    legacy_record <- pmx_input("ppk_scm_record.csv", "SCM record", required = FALSE)
+    if (!is.na(legacy_record)) rec <- read.csv(legacy_record, check.names = FALSE)
+  }
+  pmx_fit_scm_kable(rec)
+}
 ```

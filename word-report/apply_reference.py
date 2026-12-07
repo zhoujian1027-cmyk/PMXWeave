@@ -237,6 +237,45 @@ def _resolve_text(m):
 rd = re.sub(r"(<w:t(?:\s[^>]*)?>)(.*?)(</w:t>)", _resolve_text, rd, flags=re.S)
 if _token.search(_text(rd)):
     raise SystemExit("WORD_REFERENCE_STOP: unresolved reference split across runs")
+_ref_pattern = re.compile(
+    r"\b(Figure|Table)\s+([0-9]+(?:\.[0-9]+)?|[A-Z](?:\.[0-9]+)?)\b"
+    r"(?:\s*[-–]\s*([0-9]+)\b(?!\.[0-9]))?", re.I
+)
+
+def _reference_groups(text):
+    matches = list(_ref_pattern.finditer(text))
+    i = 0
+    while i < len(matches):
+        head = tail = matches[i]
+        kind, first, last = head[1].lower(), head[2], head[3] or head[2]
+        keys = [first]
+        if first.isdigit() and last.isdigit() and 0 < int(last) - int(first) <= len(_caption_anchors):
+            keys = [str(n) for n in range(int(first), int(last) + 1)]
+        elif last != first:
+            i += 1
+            continue
+        end = i + 1
+        if head[3] is None and first.isdigit():
+            while end < len(matches):
+                nxt = matches[end]
+                if (nxt[1].lower() != kind or nxt[3] or not nxt[2].isdigit()
+                        or int(nxt[2]) != int(tail[2]) + 1
+                        or (kind, nxt[2]) not in _caption_anchors
+                        or not re.fullmatch(r"\s*,\s*", text[tail.end():nxt.start()])):
+                    break
+                tail = nxt
+                end += 1
+            if end - i >= 3 and (kind, first) in _caption_anchors:
+                keys = [m[2] for m in matches[i:end]]
+                last = tail[2]
+            else:
+                tail = head
+                end = i + 1
+        if all((kind, key) in _caption_anchors for key in keys):
+            label = f"{kind.title()} {first}-{last}" if first != last else None
+            yield head.start(), tail.end(), kind, keys, label
+        i = end
+
 _body_text = "\n".join(_text(p) for p in _normal_body(rd))
 def _locator(kind, caption):
     c = caption.lower()
@@ -249,10 +288,11 @@ def _locator(kind, caption):
     if "covariate" in c and kind == "table":
         return "Covariate analysis results are presented in"
     return "See"
+_covered = {(kind, number) for _, _, kind, keys, _ in _reference_groups(_body_text) for number in keys}
 _missing = {}
 for (_kind, _number), (_label, _caption) in _captions.items():
     _ref = _kind.title() + " " + _number
-    if not re.search(r"\b" + re.escape(_ref) + r"\b", _body_text):
+    if (_kind, _number) not in _covered:
         _missing[_label] = _locator(_kind, _caption) + " " + _ref + "."
 def _ensure_reference(m):
     p = m.group(0)
@@ -268,16 +308,14 @@ print("body references resolved; missing asset references supplied:", len(_missi
 # Link both resolved tokens and ordinary Table/Figure references, preserving run typography.
 # Consecutive text runs are read together so a bold/italic boundary cannot break a reference.
 _inline = re.compile(r'<w:hyperlink\b[^>]*>.*?</w:hyperlink>|<w:r(?:\s[^>]*)?>.*?</w:r>', re.S)
-_ref_pattern = re.compile(r'\b(Figure|Table)\s+([0-9]+(?:\.[0-9]+)?|[A-Z](?:\.[0-9]+)?)\b', re.I)
 _linked_references = 0
 def _link_group(runs):
     global _linked_references
     text = "".join(r["text"] for r in runs)
-    matches = [m for m in _ref_pattern.finditer(text)
-               if (m[1].lower(), m[2]) in _caption_anchors]
+    matches = list(_reference_groups(text))
     if not matches:
         return "".join(r["xml"] for r in runs)
-    def pieces(start, end, linked=False):
+    def pieces(start, end, linked=False, replacement=None):
         out = []
         for run in runs:
             a, b = max(start, run["start"]), min(end, run["end"])
@@ -287,18 +325,18 @@ def _link_group(runs):
             if linked:
                 props = re.sub(r'<w:(?:color|u)\b[^>]*/>', '', props)
                 props += '<w:color w:val="0563C1"/><w:u w:val="single"/>'
-            value = html.escape(run["text"][a-run["start"]:b-run["start"]], quote=False)
+            value = html.escape(replacement if replacement is not None else run["text"][a-run["start"]:b-run["start"]], quote=False)
             out.append(run["open"] + ('<w:rPr>'+props+'</w:rPr>' if props else '')
                        + '<w:t xml:space="preserve">'+value+'</w:t></w:r>')
         return "".join(out)
     out, pos = [], 0
-    for m in matches:
-        out.append(pieces(pos, m.start()))
-        anchor = _caption_anchors[(m[1].lower(), m[2])]
+    for start, end, kind, keys, label in matches:
+        out.append(pieces(pos, start))
+        anchor = _caption_anchors[(kind, keys[0])]
         out.append('<w:hyperlink w:anchor="'+html.escape(anchor, quote=True)+'" w:history="1">'
-                   + pieces(m.start(), m.end(), True) + '</w:hyperlink>')
+                   + pieces(start, end, True, label) + '</w:hyperlink>')
         _linked_references += 1
-        pos = m.end()
+        pos = end
     out.append(pieces(pos, len(text)))
     return "".join(out)
 def _link_paragraph(m):

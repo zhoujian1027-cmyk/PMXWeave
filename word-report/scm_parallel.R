@@ -113,7 +113,7 @@ pmx_scm_prefetch <- function(tasks, context, fit_commit, cached, need, left, def
            setup_timeout=min(40,max(1,left()-10)),timeout=max(1,left()))
     pids <- unlist(parallel::clusterCall(cl,Sys.getpid))
     # Model construction uses the same parent helpers; do not source the executable driver.
-    helpers <- c("%||%","theta_block","theta_count","theta_append","cov_start","nonmem_add_cov","pmx_scm_isolated_build")
+    helpers <- c("%||%","theta_block","theta_count","theta_append","cov_start","scm_effect_name","nonmem_add_cov","pmx_scm_isolated_build")
     missing <- helpers[!vapply(helpers,exists,TRUE,envir=.GlobalEnv,mode="function",inherits=FALSE)]
     if(length(missing)) stop("SCM_PARALLEL_DEPENDENCY_MISSING: ",paste(missing,collapse=", "))
     parallel::clusterExport(cl,helpers,envir=.GlobalEnv)

@@ -11,6 +11,15 @@ pmx_html_figure_heading <- function(img) {
   if(inherits(h,"xml_missing")) "" else pmx_html_text(h)
 }
 
+pmx_html_section_id <- function(node) {
+  section <- xml2::xml_find_first(node,"ancestor::*[starts-with(@id,'pmx-section-')][1]")
+  if(inherits(section,"xml_missing"))
+    section <- xml2::xml_find_first(node,
+      "preceding::*[self::h1 or self::h2 or self::h3 or self::h4][1][starts-with(@id,'pmx-section-')]")
+  id <- xml2::xml_attr(section,"id")
+  if(is.na(id)) "" else id
+}
+
 pmx_html_figure_caption <- function(img) {
   caption <- "self::figcaption or (self::p and contains(concat(' ',normalize-space(@class),' '),' caption '))"
   node <- xml2::xml_find_first(img,
@@ -35,6 +44,39 @@ pmx_html_figure_caption <- function(img) {
 
 pmx_html_figure_extension <- function(img) {
   if(startsWith(xml2::xml_attr(img,"src"),"data:image/png;")) "png" else "jpg"
+}
+
+pmx_html_compact_references <- function(text,available) {
+  for(kind in names(available)) {
+    pattern <- paste0("\\b",kind," +[0-9]+\\b(?![.][0-9]|[-–][0-9])",
+      "(?:\\s*,\\s*",kind," +[0-9]+\\b(?![.][0-9]|[-–][0-9])){2,}")
+    hits <- gregexpr(pattern,text,perl=TRUE,ignore.case=TRUE)
+    spans <- regmatches(text,hits)[[1L]]
+    if(!length(spans)) next
+    regmatches(text,hits) <- list(vapply(spans,function(span) {
+      n <- as.integer(gsub("[^0-9]","",strsplit(span,",",fixed=TRUE)[[1L]]))
+      runs <- split(n,cumsum(c(TRUE,diff(n)!=1L)))
+      paste(vapply(runs,function(x) {
+        if(length(x)>=3L && all(x %in% available[[kind]])) paste0(kind," ",x[1L],"-",tail(x,1L))
+        else paste(paste(kind,x),collapse=", ")
+      },""),collapse=", ")
+    },""))
+  }
+  text
+}
+
+pmx_html_reference_coverage <- function(text,available) {
+  unlist(lapply(names(available),function(kind) {
+    pattern <- paste0("\\b",kind," +[0-9]+\\b(?![.][0-9])(?:\\s*[-–]\\s*[0-9]+\\b(?![.][0-9]))?")
+    spans <- regmatches(text,gregexpr(pattern,text,perl=TRUE,ignore.case=TRUE))[[1L]]
+    hits <- lapply(spans,function(span) {
+      ends <- as.integer(regmatches(span,gregexpr("[0-9]+",span))[[1L]])
+      if(length(ends)==1L) intersect(ends,available[[kind]])
+      else available[[kind]][available[[kind]]>=ends[1] & available[[kind]]<=ends[2]]
+    })
+    n <- unique(unlist(hits))
+    if(length(n)) paste(kind,n) else character()
+  }),use.names=FALSE)
 }
 
 pmx_html_references <- function(file) {
@@ -70,6 +112,8 @@ pmx_html_references <- function(file) {
     if(inherits(cap,"xml_missing")) cap <- xml2::xml_add_child(tab,"caption",.where=0)
     xml2::xml_text(cap) <- paste0("Table ",table_number,". ",caption)
     xml2::xml_set_attr(tab,"id",anchor)
+    section_id <- pmx_html_section_id(tab)
+    if(nzchar(section_id)) xml2::xml_set_attr(tab,"data-pmx-section",section_id)
     register("Table",table_number,caption,sprintf("html_tbl_%02d.csv",table_index),anchor)
   }
   images <- pmx_html_images(doc)
@@ -97,6 +141,7 @@ pmx_html_references <- function(file) {
   }
   prose_xpath <- "//p[not(ancestor::table) and not(@class='caption') and not(ancestor::*[@id='TOC'])]"
   prose <- xml2::xml_find_all(doc,prose_xpath)
+  available <- split(vapply(refs,function(ref) as.integer(ref$n),1L),vapply(refs,function(ref) ref$kind,""))
   banned <- "These are unadjusted quartile summaries with exact binomial intervals."
   prose_text <- ".//text()[not(ancestor::span[@class='pmx-figure-caption'])]"
   for(p in prose) for(t in xml2::xml_find_all(p,prose_text)) {
@@ -107,11 +152,12 @@ pmx_html_references <- function(file) {
       if(is.null(ref) || isTRUE(ref$ambiguous)) stop("HTML_REFERENCE_STOP: unknown/ambiguous asset ",token)
       s <- gsub(token,ref$label,s,fixed=TRUE)
     }
-    xml2::xml_text(t) <- s
+    xml2::xml_text(t) <- pmx_html_compact_references(s,available)
   }
   body <- paste(vapply(prose,function(p) paste(xml2::xml_text(xml2::xml_find_all(p,prose_text)),collapse=""),""),collapse="\n")
+  covered <- pmx_html_reference_coverage(body,available)
   for(ref in refs) {
-    if(grepl(paste0("\\b",ref$label,"\\b"),body,perl=TRUE)) next
+    if(ref$label %in% covered) next
     target <- xml2::xml_find_first(doc,paste0("//*[@id='",ref$anchor,"']"))
     if(ref$kind=="Figure") target <- xml2::xml_parent(target)
     p <- xml2::xml_add_sibling(target,"p",.where="before")

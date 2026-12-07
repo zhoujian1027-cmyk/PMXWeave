@@ -224,7 +224,7 @@ DATA <- pmx_read_data(CFG_DATA,valid[1])
 if (is.null(DATA)) {
   DATA <- rd$data
 } else {
-  cat("LADDER_READDATA", paste0(CFG_FAMILY, "_model.R read_data()\n"))
+  cat("LADDER_READDATA control-stream data contract\n")
 }
 names(DATA) <- tolower(names(DATA))
 cohort_key <- function(d) unname(as.matrix(d[,c("id","time","dv","evid","amt","mdv"),drop=FALSE]))
@@ -337,8 +337,18 @@ append_row <- function(r) tryCatch({
 
 translate <- function(m) {
   pmx_validate_ctl(m)
-  for (a in list(list(lst = ".res", save = FALSE, validate = FALSE), list(validate = FALSE), list())) {
-    out <- tryCatch(do.call(nonmem2rx::nonmem2rx, c(list(file = m,thetaNames=pmx_theta_names(m),etaNames=pmx_eta_names(m)), a)), error = function(e) NULL)
+  lines <- pmx_expand_records(readLines(m,warn=FALSE))
+  explicit <- pmx_explicit_fixed_theta(lines)
+  input <- m
+  if(!identical(explicit,lines)) {
+    input <- tempfile("screen-",tmpdir=getwd(),fileext=".ctl")
+    writeLines(explicit,input)
+    on.exit(unlink(input),add=TRUE)
+  }
+  for (a in list(list(lst=".res",save=FALSE,validate=FALSE),list(validate=FALSE),list())) {
+    out <- tryCatch(do.call(nonmem2rx::nonmem2rx,
+      c(list(file=input,thetaNames=pmx_theta_names(input),etaNames=pmx_eta_names(input)),a)),
+      error=function(e) NULL)
     if (!is.null(out)) return(out)
   }
   stop("nonmem2rx could not translate ", m)
@@ -394,7 +404,7 @@ fit_candidate <- function(m) {
       if("dvid" %in% names(DATA) && !"nmdvid" %in% names(DATA)) DATA$nmdvid <- DATA$dvid
       ui <- translate(m)
       cat("LADDER_TRANSLATED", m, "theta", length(ui$theta), "etas", length(ui$eta), "\n")
-      ui <- pmx_attach_endpoints(ui,list(lines=ep,sds=sds))
+      ui <- pmx_bind_fixed_population(pmx_attach_endpoints(ui,list(lines=ep,sds=sds)))
       DATA <- pmx_endpoint_data(ui,DATA)
       warnings <- character()
       f <- withCallingHandlers(nlmixr2(ui, DATA, est = "focei", control = CTL),

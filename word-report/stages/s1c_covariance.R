@@ -47,7 +47,7 @@ if(identical(cov_state,"unestimable")) {
     note="Explicit PMX_COV_UNESTIMABLE_CONTINUE: covariance not estimable; estimates preserved, report uncertainty left blank with disclosure")
   quit(save="no",status=0)
 }
-base_requested <- tolower(Sys.getenv("PMX_COV_BASE",if(FAM=="ppk") "true" else "false")) %in% c("true","1","yes")
+base_requested <- tolower(Sys.getenv("PMX_COV_BASE",if(isTRUE(pmx_profile(FAM)$base_covariance)) "true" else "false")) %in% c("true","1","yes")
 if(base_requested && identical(r$covariance$base_method,"not_requested"))
   stop("S1C_BASE_COVARIANCE_REQUIRED: preserve search fits and complete base uncertainty")
 pmx_covariance_state("COMPLETE",paste("final method",r$covariance$final_method,"; base",r$covariance$base_method))

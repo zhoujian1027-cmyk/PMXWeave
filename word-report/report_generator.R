@@ -50,23 +50,30 @@ used <- unlist(lapply(value_opts,function(k) {i <- which(args==k); if(length(i))
 pos <- args[setdiff(seq_along(args),c(used,which(args=="--no-figures")))]
 if(length(pos)>1L || any(startsWith(pos,"--"))) stop("Unexpected Word arguments")
 dir <- normalizePath(if(length(pos)) pos[1] else getwd(),mustWork=TRUE); setwd(dir)
-if (!file.exists(".pmx_staged") && !file.exists(".pmx_run_state")) {
-  cat("WORD_OUTSIDE_WRAPPER report_generator.R is running directly in ", dir,
-      ": prefer the wrapper -- sh analyses_template/tools/run_er.sh <dir> --word-only (or run_cqtc.sh) stages ",
-      "report_narrative.json + report_metadata.dcf + word-report/ itself and publishes the .docx. A ",
-      "direct call must supply and publish those by hand.\n", sep = "")
-}
 filearg <- grep("^--file=",commandArgs(FALSE),value=TRUE)
 if(!length(filearg)) stop("Use Rscript to invoke report_generator.R")
 sd <- .pmx_sd # Resolve once before setwd(dir); relative invocation stays valid.
-fam <- getarg("--family"); if(is.null(fam) || !fam %in% c("ppk","pkpd","tmdd","er","cqtc")) stop("Specify a supported --family")
-spec <- new.env(); sys.source(file.path(sd,"family",paste0(fam,".R")),envir=spec); family <- spec$FAMILY
+fam <- getarg("--family")
+source(file.path(sd,"analysis_profiles.R"))
+profile <- pmx_profile(fam)
+legacy <- isTRUE(profile$legacy)
+if(legacy) {
+  spec <- new.env()
+  sys.source(file.path(sd,"family",paste0(fam,".R")),envir=spec)
+  family <- spec$FAMILY
+} else family <- list(id=fam,label=toupper(fam),title=profile$title,
+  kind=if(profile$type=="nlme") "fit" else "regression",sections=pmx_generic_sections(profile$type))
+
 source(file.path(sd,"result_narrative.R"))
 data <- getarg("--data",Sys.getenv("PMX_DATA","")); if(!nzchar(data) || !file.exists(data)) stop("Specify the real input with --data")
+if(fam=="nlme") family$label <- pmx_fit_report_stem(fam,data)
 fitted_ctl <- file.path(dir,c("02_html/artifacts/s2/final_fitted.ctl","artifacts/s2/final_fitted.ctl","final_model.ctl"))
 fitted_ctl <- fitted_ctl[file.exists(fitted_ctl)]
 ctl <- getarg("--ctl",if(family$kind=="fit" && length(fitted_ctl)) fitted_ctl[1] else NULL)
-if(family$kind=="fit") source(file.path(sd,"ppk_report_support.R"))
+if(family$kind=="fit") {
+  source(file.path(sd,"..","analyses_template","tools","model_contract.R"))
+  source(file.path(sd,"ppk_report_support.R"))
+}
 bundle <- pmx_result_bundle(dir,fam,data,ctl)
 if(fam=="ppk") {
   cov_base <- tryCatch(as.matrix(bundle$result$base$cov),error=function(e) NULL)
@@ -92,7 +99,7 @@ section_lead <- local({
   if(is.null(study)) eng else study
 })
 tables <- getarg("--table-dir",file.path(dir,"table")); figures <- getarg("--fig-dir",file.path(dir,"figure"))
-out <- getarg("--out",paste0(toupper(fam),"_report.docx"))
+out <- getarg("--out",if(family$kind=="fit") pmx_fit_report_file(fam,"docx",data) else paste0(toupper(fam),"_report.docx"))
 reference <- if(file.exists(file.path(dir,"reference.docx"))) file.path(dir,"reference.docx") else file.path(sd,"reference.docx")
 if(!file.exists(reference)) stop("Word reference style is missing")
 doc <- read_docx(reference)
@@ -147,14 +154,41 @@ table_header <- function(x) {
   if(x %in% names(aliases)) x <- aliases[[x]]
   gsub("_"," ",x,fixed=TRUE)
 }
-wrap_label <- function(x,width) {
-  if(is.na(x) || !nzchar(x)) return(x)
-  indent <- regmatches(x,regexpr("^[ \\t\u00a0]*",x,perl=TRUE))
-  x <- sub("\\s+(?=\\(N\\s*=)","\n",x,perl=TRUE)
-  x <- sub("\\s+(?=median \\[min, max\\])","\n",x,perl=TRUE)
-  lines <- unlist(lapply(strsplit(x,"\n",fixed=TRUE)[[1]],function(line) strwrap(line,width=width)))
-  paste0(indent,paste(lines,collapse="\n"))
+report_table_widths <- function(d, headers, labels, font_size, max_width=6.2) {
+  extent <- function(x,bold=FALSE) {
+    x <- unique(x[!is.na(x) & nzchar(x)])
+    if(!length(x)) return(0)
+    max(gdtools::m_str_extents(x,fontname=REPORT_TEXT_STYLE$family,fontsize=font_size,bold=bold)[,1])/72
+  }
+  columns <- lapply(d,function(x) as.character(x[!is.na(x)]))
+  header_lines <- strsplit(headers,"\n",fixed=TRUE)
+  body_lines <- lapply(columns,function(x) unlist(strsplit(x,"\n",fixed=TRUE)))
+  atomic <- lapply(body_lines,function(x) {
+    compact <- gsub(" to |[eE](?=[+-]?[0-9])|\\b(?:NE|NR|NA)\\b","",x,perl=TRUE)
+    numeric <- grepl("[0-9]",compact) & !grepl("[[:alpha:]]",compact)
+    x[numeric | grepl("^Q[0-9]+[[:space:]]+\\[",x)]
+  })
+  tokens <- function(x) unlist(strsplit(as.character(x),"[[:space:]]+"))
+  repeat {
+    floors <- vapply(seq_along(headers),function(j)
+      max(.42,extent(tokens(header_lines[[j]]),TRUE)+.16,
+          extent(c(tokens(body_lines[[j]]),atomic[[j]]))+.17),0.0)
+    if(sum(floors)<=max_width || font_size<=8) break
+    font_size <- max(8,font_size-1)
+  }
+  if(sum(floors)>max_width) return(list(widths=floors*max_width/sum(floors),size=font_size))
+  preferred <- vapply(seq_along(headers),function(j) {
+    cap <- if(ncol(d)<=3L) 4 else if(j %in% labels) 2.35 else 2.1
+    min(cap,max(extent(header_lines[[j]],TRUE),extent(body_lines[[j]]))+.18)
+  },0.0)
+  desired <- pmax(floors,preferred)
+  space <- max_width-sum(floors)
+  growth <- desired-floors
+  if(sum(growth)>space) widths <- floors+space*growth/sum(growth)
+  else widths <- desired+(max_width-sum(desired))/ncol(d)
+  list(widths=widths,size=font_size)
 }
+
 add_table <- function(doc,d,caption=NULL,font_size=NULL,bold_prefixes=NULL,indent_rows=NULL) {
   if(is.null(d) || !nrow(d) || !ncol(d)) return(doc)
   is_er_demography <- !is.null(caption) &&
@@ -163,86 +197,35 @@ add_table <- function(doc,d,caption=NULL,font_size=NULL,bold_prefixes=NULL,inden
      (family$kind=="fit" && grepl("summary of patient characteristics",caption,ignore.case=TRUE)))
   if(is_er_demography) for(column in intersect(c("Covariate","Covariates","Characteristic"),names(d)))
     d[[column]] <- sub("[[:space:]]+(?:median \\[min, max\\]|n \\(%\\))$","",d[[column]],perl=TRUE)
-  is_er_parameter <- family$id=="er" && "Parameter" %in% names(d) && !is.null(caption) &&
-    grepl("parameter estimates|base model|full model",caption,ignore.case=TRUE)
-  is_er_safety <- family$id=="er" && "Endpoint" %in% names(d) && !is.null(caption) &&
-    grepl("summary of exposure.safety endpoints",caption,ignore.case=TRUE)
   d[] <- lapply(d,function(x) {if(is.numeric(x)) x[!is.finite(x)] <- NA_real_; x})
+  is_scm_record <- family$kind=="fit" && !is.null(caption) && pmx_fit_scm_caption(caption) &&
+    ncol(d)==4L && names(d)[2L]=="Candidate"
   is_fit_parameter <- family$kind=="fit" && identical(names(d),
     c("Parameter","Description","Estimate","%RSE","Shrinkage (%)"))
   group_rows <- if(is_fit_parameter)
     which(!nzchar(d$Description) & !nzchar(d$`Estimate`) &
       grepl("^(Fixed Effects|Covariate Effects|Interindividual Variability|Residual Variability)",d$Parameter)) else integer()
   parameter_headings <- if(is_fit_parameter) which(d$Parameter=="Parameter" & startsWith(d$Estimate,"Estimate")) else integer()
-  labels <- names(d)[tolower(trimws(names(d))) %in% c("covariate","covariates","variables","characteristic","parameter","term","disposition","definition","metric","description","parameter description","endpoint")]
+  labels <- names(d)[tolower(trimws(names(d))) %in% c("covariate","covariates","variables","characteristic","parameter","term","disposition","definition","metric","description","parameter description","endpoint","exposure quartile")]
   headers <- vapply(names(d),table_header,"")
-  if(is_fit_parameter) headers[headers=="%RSE"] <- "RSE (%)"
-  longest <- max(c(0,nchar(unlist(lapply(d,as.character)))),na.rm=TRUE)
-  dense <- ncol(d)>=8 || (ncol(d)>=6 && longest>90) || (nrow(d)>35 && ncol(d)>=5)
-  if(is.null(font_size)) font_size <- if(dense) max(8,REPORT_TEXT_STYLE$size-2) else REPORT_TEXT_STYLE$size
-  max_width <- 6.2
-  tokens <- vapply(headers,function(h) {w <- strsplit(h,"[[:space:]]+")[[1]];w[which.max(nchar(w))]},"")
-  token_data <- as.data.frame(as.list(setNames(tokens,names(d))),check.names=FALSE)
-  repeat {
-    probe <- flextable(token_data)
-    probe <- set_header_labels(probe,values=as.list(setNames(tokens,names(d))))
-    probe <- font(probe,fontname=REPORT_TEXT_STYLE$family,part="all")
-    probe <- fontsize(probe,size=font_size,part="all");probe <- bold(probe,part="header")
-    probe <- padding(probe,padding=3,part="all")
-    minimum <- pmax(.42,dim_pretty(probe)$widths)
-    if(sum(minimum)<=max_width || font_size<=8) break
-    font_size <- max(8,font_size-1)
+  if(is_fit_parameter) {
+    headers[headers=="%RSE"] <- "RSE (%)"
+    headers[headers=="Estimate"] <- "Estimate (95% CI)"
   }
-  text_min <- if(ncol(d)<=3) 2.4 else 1.7
-  label_index <- match(labels,names(d))
-  candidate_min <- minimum;candidate_min[label_index] <- pmax(candidate_min[label_index],text_min)
-  if(sum(candidate_min)<=max_width) minimum <- candidate_min
-  ft <- flextable(d);ft <- set_header_labels(ft,values=as.list(setNames(headers,names(d))))
-  ft <- font(ft,fontname=REPORT_TEXT_STYLE$family,part="all")
-  ft <- fontsize(ft,size=font_size,part="all");ft <- bold(ft,part="header")
-  ft <- padding(ft,padding=3,part="all")
-  cap <- rep(if(ncol(d)<=3) 4.2 else 2,ncol(d))
-  cap[label_index] <- if(ncol(d)<=3) 4.2 else 2.7
-  desired <- pmax(minimum,pmin(dim_pretty(ft)$widths,cap))
-  if(sum(minimum)>max_width) {
-    widths <- max_width*minimum/sum(minimum)
-  } else if(sum(desired)>max_width) {
-    extra <- desired-minimum
-    widths <- minimum+(max_width-sum(minimum))*extra/sum(extra)
-  } else widths <- desired
-  if(is_er_demography && length(label_index)==1L && sum(minimum)<=max_width) {
-    # Measure actual values as well as labels; use the whole page without hard line breaks.
-    desired <- pmax(minimum,dim_pretty(ft)$widths+.08)
-    if(sum(desired)<=max_width) widths <- desired+(max_width-sum(desired))/ncol(d)
-    else {
-      extra <- desired-minimum
-      widths <- minimum+(max_width-sum(minimum))*extra/sum(extra)
-    }
-  }
-  if(is_er_safety && identical(names(d),c("Endpoint","N","Events","Patients (%)"))) {
-    candidate <- pmax(minimum,c(3.6,.5,.6,1.5));candidate[1] <- candidate[1]-(sum(candidate)-max_width)
-    if(candidate[1]>=minimum[1]) widths <- candidate
-  }
-  if(is_er_parameter && identical(names(d),c("Parameter","Estimate","SE (RSE%)","95% CI","P value"))) {
-    candidate <- pmax(minimum,c(3.2,.65,.8,1.1,.45));candidate[1] <- candidate[1]-(sum(candidate)-max_width)
-    if(candidate[1]>=minimum[1]) widths <- candidate
-  }
-  median_col <- grep("^Median .*months, 95% CI",names(d))
-  if(length(median_col)==1L && ncol(d)==4L) widths <- c(1.25,.6,.65,3.7)
-  if(is_fit_parameter)
-    widths <- c(1.3,1.35,1.65,.75,1.15)
-  group_text <- if(length(group_rows)) as.character(d$Parameter[group_rows]) else character()
-  for(j in label_index) {
-    keep_line <- is_er_demography || is_fit_parameter || (is_er_parameter && names(d)[j]=="Parameter") || (is_er_safety && names(d)[j]=="Endpoint")
-    d[[j]] <- if(keep_line) gsub("[[:cntrl:]]+"," ",as.character(d[[j]])) else
-      vapply(as.character(d[[j]]),wrap_label,"",width=max(16,floor(widths[j]*12*11/font_size)))
-  }
-  if(length(group_rows)) d$Parameter[group_rows] <- group_text
-  if(!is_er_demography && !is_fit_parameter) headers <- vapply(seq_along(headers),function(j) paste(strwrap(headers[j],width=max(6,floor(widths[j]*12*11/font_size))),collapse="\n"),"")
+  headers <- sub(",[[:space:]]*(N[[:space:]]*=[[:space:]]*[0-9,]+)$","\n\\1",headers,perl=TRUE)
+  if(is.null(font_size)) font_size <- REPORT_TEXT_STYLE$size
+  measure_rows <- setdiff(seq_len(nrow(d)),c(group_rows,parameter_headings))
+  layout <- report_table_widths(d[measure_rows,,drop=FALSE],headers,match(labels,names(d)),font_size)
+  font_size <- layout$size
+  widths <- layout$widths
   ft <- flextable(d);ft <- set_header_labels(ft,values=as.list(setNames(headers,names(d))))
   ft <- font(ft,fontname=REPORT_TEXT_STYLE$family,part="all")
   ft <- fontsize(ft,size=font_size,part="all");ft <- align(ft,align="center",part="all")
   if(length(labels)) ft <- align(ft,j=labels,align="left",part="all")
+  if(is_scm_record) {
+    ft <- align(ft,j=c(2L,4L),align="left",part="all")
+    ft <- align(ft,j=3L,align="right",part="all")
+  }
   ft <- valign(ft,valign="center",part="all")
   ft <- bold(ft,part="header");ft <- bg(ft,bg="#E9EFF5",part="header")
   ft <- padding(ft,padding=3,part="header")
@@ -254,8 +237,6 @@ add_table <- function(doc,d,caption=NULL,font_size=NULL,bold_prefixes=NULL,inden
     i <- as.integer(style$row);j <- as.character(style$column);prefix <- as.character(style$prefix)
     if(length(i)==1 && is.finite(i) && i>=1 && i<=nrow(d) && j %in% names(d) && nzchar(prefix)) {
       text <- as.character(d[[j]][i])
-      if(!is_er_demography && !(is_er_parameter && j=="Parameter") && !(is_er_safety && j=="Endpoint"))
-      prefix <- paste(strwrap(prefix,width=max(16,floor(widths[match(j,names(d))]*12*11/font_size))),collapse="\n")
       if(startsWith(text,prefix)) ft <- compose(ft,i=i,j=j,value=as_paragraph(
         as_chunk(prefix,props=officer::fp_text(bold=TRUE,font.size=font_size,font.family=REPORT_TEXT_STYLE$family)),
         as_chunk(substring(text,nchar(prefix)+1))),part="body")
@@ -293,9 +274,9 @@ add_table <- function(doc,d,caption=NULL,font_size=NULL,bold_prefixes=NULL,inden
 method_paragraph <- function(doc,text) {
   if(!clean(text)) return(doc)
   equation <- grepl("^\\s*(logit\\s*\\(|h\\s*\\(t\\))[^:]*=",text,perl=TRUE)
-  if(family$kind=="fit") equation <- equation || grepl("^(θ_i|C_obs,ij|η-shrinkage)\\s*=",text,perl=TRUE)
+  if(family$kind=="fit") equation <- equation || grepl("^(θ_i|C_obs,ij|Y_obs,ij|log\\(Y_obs,ij\\)|η-shrinkage)\\s*=",text,perl=TRUE)
   note <- grepl("^\\s*(P_?i|β[012]|COV_?i|h0?\\(t\\))\\s*:",text,perl=TRUE)
-  if(family$kind=="fit") note <- note || grepl("^(θ_i|θ_T|η_i|Cov_i|Cov_ref|k_cov|C_obs,ij and C_pred,ij|ε_prop,ij and ε_add,ij|SD\\(η_i\\)|ω)\\s*:",text,perl=TRUE)
+  if(family$kind=="fit") note <- note || grepl("^(θ_i|θ_T|η_i|Cov_i|Cov_ref|k_cov|C_obs,ij and C_pred,ij|Y_obs,ij and Y_pred,ij|ε_ij|ε_prop,ij and ε_add,ij|SD\\(η_i\\)|ω)\\s*:",text,perl=TRUE)
   if(!equation && !note) return(paragraph(doc,text))
   safe <- gsub("&","&amp;",text,fixed=TRUE)
   safe <- gsub("<","&lt;",safe,fixed=TRUE);safe <- gsub(">","&gt;",safe,fixed=TRUE)
@@ -310,8 +291,20 @@ doc <- add_table(doc,cover)
 doc <- body_add_break(doc)
 doc <- heading(doc,"Table of Contents"); doc <- body_add_par(doc,"[[PMX_TOC:1-3]]",style="Normal")
 result <- bundle$result
-fit_methods <- if(family$kind=="fit")
-  c(pmx_fit_data_sections(data,result,fam,metadata),pmx_fit_method_sections(result,fam)) else list()
+fit_tables <- if(family$kind=="fit") pmx_fit_report_tables(result)
+fit_methods <- list()
+if(family$kind=="fit" && legacy) {
+  fit_methods <- c(pmx_fit_data_sections(data,result,fam,metadata),pmx_fit_method_sections(result,fam))
+} else if(family$kind=="fit") {
+  source(file.path(sd,"..","analyses_template","_shared","report_aug.R"))
+  source(file.path(sd,"nlme_diagnostics.R"))
+  if(is.null(result$data_spec)) result$data_spec <- pmx_fit_metadata()$spec
+  config <- pmx_fit_metadata()$config
+  endpoints <- pmx_nlme_observations(result,config)$endpoints
+  inputs <- pmx_fit_data_sections(data,result,"nlme",metadata,endpoints$label)
+  fit_methods <- c(inputs,pmx_fit_method_sections(result,"nlme",endpoints))
+  fit_methods[["Appendix B: Data exclusions"]] <- attr(inputs,"exclusions")
+}
 label_file <- pmx_report_asset(dir,"labels.csv")
 report_labels <- if(file.exists(label_file)) read.csv(label_file,stringsAsFactors=FALSE) else data.frame()
 generic_drug <- nrow(report_labels)>0 && any(report_labels$key=="DRUG" & tolower(trimws(report_labels$value))=="drug")
@@ -347,14 +340,26 @@ section_text <- function(title) {
       text[1] <- paste0("[Regression effects for ",sub(".* regression for ","",title),": interpretation pending.]")
   }
   if(length(text)) return(unlist(text,use.names=FALSE))
-  if(family$kind=="fit" && length(fit_methods[[title]])) return(fit_methods[[title]])
+  if(!legacy && identical(title,"3. Methodology"))
+    return(c(result$report_sections$Methods,study_prose$Methods,study_prose$CovariateAnalysis))
+  if(family$kind=="fit" && length(fit_methods[[title]])) return(c(fit_methods[[title]],
+    if(identical(title,"4.1 Software and strategy")) study_prose$Methods,
+    if(identical(title,"4.3.2 Final model development")) study_prose$CovariateAnalysis))
   key <- unname(section_key[title]); if(is.na(key)) return(character())
   text <- study_prose[[key]]
-  if(!length(text) && fam %in% c("er","cqtc")) text <- result$report_sections[[key]]
+  if(pmx_is_type(fam,"regression")) {
+    if(key %in% c("Methods","CovariateAnalysis")) text <- c(result$report_sections[[key]],text)
+    else if(!length(text)) text <- result$report_sections[[key]]
+  }
   unlist(text,use.names=FALSE)
 }
 # Tables and figures are keyed by their manifest, never by fixed positional numbers.
-read_manifest <- function(path) {if(file.exists(path)) read.csv(path,check.names=FALSE,stringsAsFactors=FALSE) else data.frame()}
+read_manifest <- function(path) {
+  if(!file.exists(path)) return(data.frame())
+  manifest <- read.csv(path,check.names=FALSE,stringsAsFactors=FALSE)
+  if("section_id" %in% names(manifest)) manifest$section_id <- as.character(manifest$section_id)
+  manifest
+}
 tm <- read_manifest(file.path(tables,"_html_tables.csv")); fm <- read_manifest(file.path(figures,"_html_figures.csv"))
 html_only_assets <- character()
 if(fam=="cqtc") {
@@ -373,15 +378,24 @@ if(fam=="cqtc") {
   }
 }
 if(family$kind=="fit") {
+  if(nrow(tm)) {
+    scm_rows <- which(pmx_fit_scm_caption(tm$caption))
+    if(length(scm_rows)>1L) {
+      appendix <- scm_rows[which(grepl("^Appendix C",tm$section[scm_rows],ignore.case=TRUE))]
+      keep <- if(length(appendix)) appendix[1L] else tail(scm_rows,1L)
+      omit <- setdiff(scm_rows,keep)
+      html_only_assets <- c(html_only_assets,file.path(tables,tm$file[omit]))
+      tm <- tm[-omit,,drop=FALSE]
+    }
+  }
   policy <- pmx_fit_word_figures(fm)
   html_only_assets <- c(html_only_assets,file.path(figures,policy$omitted))
   fm <- policy$keep
 }
 if(family$kind=="fit") {
-  if(fam=="ppk" && nrow(tm)) tm <- tm[!grepl("candidate model screening history",tm$caption,ignore.case=TRUE),,drop=FALSE]
   if(nrow(fm)) {
     if(nrow(fm)) {
-      html <- file.path(dir,paste0(fam,"_report.html"))
+      html <- file.path(dir,pmx_fit_report_file(fam,"html",data))
       if(!file.exists(html) || !all(c("source_html_md5","image_md5") %in% names(fm)))
         stop("WORD_HTML_FIGURES_REQUIRED: extract the current HTML in S3; do not fit again")
       if(anyNA(fm$source_html_md5) || any(fm$source_html_md5!=unname(tools::md5sum(html))))
@@ -412,6 +426,18 @@ safe_asset <- function(base,file) {
 }
 # Restore each family's original numbered heading tree. Existing content is only relocated.
 sections <- family$sections
+if(family$kind=="fit" && nrow(fm) && all(c("section","section_id") %in% names(fm))) {
+  group <- which(!is.na(fm$section_id) & startsWith(fm$section_id,"pmx-section-exposure-") &
+    grepl("^5[.]6[.][0-9]+ ",fm$section))
+  group <- group[!duplicated(fm$section_id[group])]
+  group <- group[order(as.integer(sub("^5[.]6[.]([0-9]+) .*","\\1",fm$section[group])))]
+  if(length(group)) {
+    index <- which(vapply(sections,function(x) identical(x$id,"pmx-section-exposure"),TRUE))
+    sections <- append(sections,lapply(group,function(i) list(id=fm$section_id[i],t=fm$section[i],h=3L)),after=index)
+    for(title in fm$section[group]) if(!title %in% names(result$section_results))
+      result$section_results[[title]] <- character()
+  }
+}
 section_title <- function(text) {
   if(grepl("[DRUG]",text,fixed=TRUE)) {
     drug <- if(clean(metadata$Drug)) metadata$Drug else ""
@@ -468,7 +494,6 @@ route_asset <- function(section,caption="") {
     if(nzchar(prefix)) return(find_section(prefix))
   }
   if(fam=="er" && grepl("demographics|disease characteristics.*baseline",caption,ignore.case=TRUE)) return(find_section("4.1"))
-  if(fam=="ppk" && grepl("covariate search run record|scm run record",caption,ignore.case=TRUE)) return(find_section("Appendix C:"))
   if(fam=="er" && grepl("summary of exposure metrics",caption,ignore.case=TRUE)) return(find_section("3.2"))
   if(family$kind=="fit" && grepl("model structure",text,ignore.case=TRUE)) return(find_section("5.2"))
   if(!is.na(section) && nzchar(section)) {
@@ -523,11 +548,22 @@ route_asset <- function(section,caption="") {
 if(fam=="er" && length(unlist(result$covariates[c("continuous","categorical")])) &&
    !any(grepl("demographics|disease characteristics.*baseline",tm$caption,ignore.case=TRUE)))
   stop("ER_POPULATION_TABLE_MISSING: baseline summary was not extracted from HTML; repair its HTML table markup/export, not repeated Word rendering")
-table_sections <- if(nrow(tm)) vapply(seq_len(nrow(tm)),function(i) route_asset(tm$section[i],tm$caption[i]),0L) else integer()
-figure_sections <- if(nrow(fm)) vapply(seq_len(nrow(fm)),function(i) route_asset(fm$section[i],if("caption" %in% names(fm)) fm$caption[i] else ""),0L) else integer()
+asset_section <- function(manifest,i) {
+  if(family$kind=="fit" && "caption" %in% names(manifest) && pmx_fit_scm_caption(manifest$caption[i]))
+    return(find_section("Appendix C:"))
+  id <- manifest$section_id[i]
+  if(length(id) && !is.na(id) && nzchar(id)) {
+    hit <- match(id,vapply(sections,function(x) if(is.null(x$id)) "" else x$id,""))
+    if(!is.na(hit)) return(hit)
+    if(!legacy) stop("REPORT_SECTION_UNKNOWN: ",id)
+  }
+  route_asset(manifest$section[i],if("caption" %in% names(manifest)) manifest$caption[i] else "")
+}
+table_sections <- if(nrow(tm)) vapply(seq_len(nrow(tm)),function(i) asset_section(tm,i),0L) else integer()
+figure_sections <- if(nrow(fm)) vapply(seq_len(nrow(fm)),function(i) asset_section(fm,i),0L) else integer()
 structure_figures <- if(family$kind=="fit" && nrow(fm))
   which(grepl("model structure",paste(fm$section,if("caption" %in% names(fm)) fm$caption else ""),ignore.case=TRUE)) else integer()
-if(family$kind=="fit" && !"--no-figures" %in% args) {
+if(legacy && family$kind=="fit" && !"--no-figures" %in% args) {
   if(!length(structure_figures)) stop("WORD_MODEL_STRUCTURE_REQUIRED: refresh the family Rmd and resume from S4 to render/extract its base model structure; do not refit")
   dimensions <- suppressWarnings(as.numeric(unlist(fm[structure_figures,c("width_px","height_px")],use.names=FALSE)))
   if(any(!is.finite(dimensions) | dimensions<=0)) stop("WORD_MODEL_STRUCTURE_REQUIRED: invalid structure image dimensions; refresh S4/S3, not fitting")
@@ -536,17 +572,6 @@ table_no <- 0L; figure_no <- 0L; emitted_figures <- integer()
 display_caption <- function(text) {
   text <- sub("^(Table|Figure)[[:space:]]+[0-9]+[.:]?[[:space:]]*","",text)
   trimws(sub("^[0-9]+([.][0-9]+)*[.]?[[:space:]]+","",text))
-}
-er_format_coef <- function(x,digits=2) {
-  vapply(x,function(value) {
-    if(!is.finite(value)) return("NE")
-    a <- abs(value)
-    if(a==0) return("0")
-    if(a<0.0001) return(sub("e([+-])0+","e\\1",formatC(value,digits=digits-1,format="e")))
-    places <- if(a>=1) digits else max(digits,digits-1-floor(log10(a)))
-    text <- formatC(value,digits=places,format="f")
-    text <- sub("0+$","",text);sub("\\.$","",text)
-  },"",USE.NAMES=FALSE)
 }
 er_same_full <- function(m) {
   if(!is.null(m$full_equals_base)) return(isTRUE(m$full_equals_base))
@@ -560,8 +585,8 @@ er_same_full <- function(m) {
 er_same_full_text <- function(m) {
   if(identical(m$assessment,"partial")) return(paste0("Covariate assessment was incomplete: ",paste(m$failed_covariates,collapse=", ")," could not be evaluated. The full model has the base structure; failed assessment is not evidence of no effect."))
   if(!is.null(m$screening_evaluable) && m$screening_evaluable==0L)
-    "No evaluable covariate-screening results were available. The full model is the same as the base model."
-  else "No covariates met the configured selection criteria. The full model is the same as the base model."
+    "No evaluable covariate-screening results were available. The base and final models share the same estimates."
+  else "No covariates met the configured selection criteria. The base and final models share the same estimates."
 }
 er_display_terms <- function(text) {
   for(m in result$models) if(clean(m$exposure)) text[text==m$exposure] <-
@@ -604,17 +629,33 @@ if(fam=="er" && nrow(safety) && "sec_model" %in% names(safety)) {
 }
 
 add_manifest_table <- function(doc,i) {
-  file <- safe_asset(tables,tm$file[i]); tab <- read.csv(file,check.names=FALSE,stringsAsFactors=FALSE)
+  file <- safe_asset(tables,tm$file[i])
+  estimate_table <- family$kind=="regression" && grepl(
+    "parameter estimates|model estimates|covariate analysis|univariable|univariate|variance components",
+    tm$caption[i],ignore.case=TRUE)
+  tab <- read.csv(file,check.names=FALSE,stringsAsFactors=FALSE,
+    colClasses=if(estimate_table) "character" else NA)
   front_label <- paste(tm$section[i],tm$caption[i])
-  if(family$kind=="fit" && grepl("base model parameter estimates|population parameter estimates|final model parameter estimates",tm$caption[i],ignore.case=TRUE)) {
-    state <- if(grepl("base model parameter estimates",tm$caption[i],ignore.case=TRUE)) "base" else "final"
-    tab <- pmx_fit_parameter_table(result[[state]],if(state=="base") result$initial_ctl else result$ctl,
-      if(state=="final") result$added else list())
-    if(is.null(tab) || !nrow(tab)) stop("REPORT_PARAMETER_TABLE_REQUIRED: frozen ",state," parameters unavailable; do not refit for reporting")
+  planned_label <- NULL
+  if(family$kind=="fit" && grepl("parameter estimates",tm$caption[i],ignore.case=TRUE)) {
+    entries <- c(fit_tables$base,fit_tables$final)
+    caption <- display_caption(tm$caption[i])
+    hit <- match(caption,vapply(entries,function(x) x$caption,""))
+    if(is.na(hit) && grepl("^(base|population|final) (model )?parameter estimates$",caption,ignore.case=TRUE)) {
+      group <- if(startsWith(tolower(caption),"base")) fit_tables$base else fit_tables$final
+      if(!length(group)) return(doc)
+      if(length(group)==1L) {
+        planned_label <- group[[1L]]$caption
+        tab <- group[[1L]]$table
+      }
+    } else if(!is.na(hit)) {
+      planned_label <- entries[[hit]]$caption
+      tab <- entries[[hit]]$table
+    }
   }
-  if(!nrow(tab)) return(doc)
-  if(family$kind=="fit" && grepl("covariate search run record|scm run record",front_label,ignore.case=TRUE))
-    tab <- pmx_fit_scm_display(tab)
+  if(!NROW(tab)) return(doc)
+  if(family$kind=="fit" && pmx_fit_scm_caption(tm$caption[i]))
+    tab <- pmx_fit_scm_appendix(tab)
   is_parameter <- fam=="er" && grepl("parameter estimates|base model|full model",front_label,ignore.case=TRUE) && any(c("Term","Parameter") %in% names(tab))
   parameter_styles <- list()
   if(is_parameter && "Term" %in% names(tab)) names(tab)[names(tab)=="Term"] <- "Parameter"
@@ -662,7 +703,7 @@ add_manifest_table <- function(doc,i) {
   if(fam=="er" && generic_drug) tab[] <- lapply(tab,function(v) if(is.character(v)) gsub("\\bdrug\\b","study treatment",v,ignore.case=TRUE) else v)
   if(fam=="er" && grepl("Summary of .* by exposure quartile",tm$caption[i],ignore.case=TRUE) &&
      names(tab)[1] %in% c("V1","X","") && all(grepl("^median[0-9]*$",as.character(tab[[1]])))) tab <- tab[,-1,drop=FALSE]
-  if(fam=="er" && grepl("full model",tm$caption[i],ignore.case=TRUE)) {
+  if(fam=="er" && grepl("(^|[[:space:]])(full|final) model",tm$caption[i],ignore.case=TRUE)) {
     candidates <- Filter(function(m) identical(m$endpoint,sub(".*for |.*: ","",tm$caption[i])) ||
       grepl(paste0("\\b",m$endpoint,"\\b"),tm$caption[i]),result$models)
     if(length(candidates)==1L) {
@@ -682,23 +723,14 @@ add_manifest_table <- function(doc,i) {
       }
       if(length(hit)==nrow(tab) && all(!is.na(hit))) {
         e <- co$estimate[hit]; se <- co$se[hit]; lo <- e-qnorm(.975)*se; hi <- e+qnorm(.975)*se
-        fmt <- er_format_coef
+        fmt <- function(x) pmx_report_estimate(x,"NE")
         tab$Estimate <- fmt(e)
         tab$`SE (RSE%)` <- paste0(fmt(se)," (",round(100*se/abs(e),1),")")
         tab$`95% CI` <- paste0(fmt(lo)," to ",fmt(hi))
       }
     }
   }
-  if(fam=="er" && ("Estimate" %in% names(tab))) for(column in intersect(c("Estimate","SE","SE (RSE%)","95% CI","P value"),names(tab)))
-    tab[[column]] <- vapply(as.character(tab[[column]]),function(cell) {
-      if(is.na(cell)) return("")
-      pattern <- "[-+]?[0-9]*\\.?[0-9]+(?:[eE][-+]?[0-9]+)?"
-      positions <- gregexpr(pattern,cell,perl=TRUE)
-      values <- regmatches(cell,positions)[[1]]
-      regmatches(cell,positions) <- list(er_format_coef(as.numeric(values)))
-      cell
-    },"")
-  if(fam=="er" && grepl("base model|full model",tm$caption[i],ignore.case=TRUE))
+  if(fam=="er" && grepl("(base|base/final|full|final) model",tm$caption[i],ignore.case=TRUE))
     tab <- tab[,!names(tab) %in% "Effect (95% CI)",drop=FALSE]
   if(fam=="cqtc" && grepl("summary of outliers",tm$caption[i],ignore.case=TRUE) &&
      clean(result$outliers$description)) doc <- paragraph(doc,result$outliers$description)
@@ -725,13 +757,14 @@ add_manifest_table <- function(doc,i) {
   }
   table_no <<- table_no+1L
   label <- if(clean(tm$caption[i])) tm$caption[i] else if(clean(tm$section[i])) tm$section[i] else "Analysis table"
-  label <- display_caption(label)
+  label <- if(is.null(planned_label)) display_caption(label) else planned_label
   if(fam=="er" && nrow(efficacy)) {
     hits <- which(vapply(efficacy$label,function(endpoint) grepl(endpoint,label,fixed=TRUE),TRUE))
     if(length(hits)==1L) {
       endpoint <- efficacy$label[hits];model <- if(efficacy$kind[hits]=="binary") "logistic regression" else "Cox regression"
-      if(grepl("base model|full model",label,ignore.case=TRUE))
-        label <- paste("Parameter estimates of",endpoint,model,if(grepl("full model",label,ignore.case=TRUE)) "full model" else "base model")
+      if(grepl("^Parameter estimates of .*(base|full) model$",label,ignore.case=TRUE))
+        label <- paste(if(grepl("full model",label,ignore.case=TRUE)) "Final" else "Base",
+          "model parameter estimates for",endpoint,model)
       else if(grepl("univariable|univariate",label,ignore.case=TRUE))
         label <- paste("Univariable covariate screening of",endpoint,model)
       else if(grepl("by exposure quartile",label,ignore.case=TRUE))
@@ -810,12 +843,19 @@ for(si in seq_along(sections)) {
       '<w:r><w:t>APPENDIX</w:t></w:r></w:p>'))
   } else doc <- heading(doc,section_title(block$t),block$h)
   same_notes <- if(fam=="er") unique(vapply(Filter(er_same_full,result$models[which(model_sections==si)]),er_same_full_text,"")) else character()
+  if(family$kind=="fit" && si==find_section("5.2")) same_notes <- c(same_notes,fit_tables$base_note)
+  if(family$kind=="fit" && si==find_section("5.4")) same_notes <- c(same_notes,fit_tables$final_note)
+  if(!legacy && fam=="regression" && si==find_section("4.2.4"))
+    same_notes <- c(same_notes,vapply(Filter(function(m) isTRUE(m$same_model),result$models),
+      function(m) paste0(m$endpoint,": the base and final models share the same estimates."),""))
+  if(fam=="cqtc" && si==find_section("4.2.3.") && isTRUE(result$base_equals_final))
+    same_notes <- c(same_notes,"The base and final models share the same estimates. No additional covariate effects were retained.")
   for(text in same_notes) doc <- paragraph(doc,text)
   forest_missing <- fam=="er" && any(vapply(result$models[which(model_sections==si)],
     function(m) identical(m$forest$state,"not_estimable"),TRUE))
   forest_note <- if(forest_missing) "A covariate-effect plot could not be estimated for this endpoint." else character()
   for(text in forest_note) doc <- paragraph(doc,text)
-  if(fam %in% c("er","cqtc","ppk","pkpd","tmdd")) for(text in setdiff(section_text(block$t),c(same_notes,forest_note))) {
+  for(text in setdiff(section_text(block$t),c(same_notes,forest_note))) {
     if((fam=="er" && identical(block$t,"3.5 Exposure-Response Analysis and Modelling Methods")) ||
        (family$kind=="fit" && startsWith(block$t,"4.")))
       doc <- method_paragraph(doc,text)
@@ -834,15 +874,18 @@ for(si in seq_along(sections)) {
     for(text in lead) doc <- paragraph(doc,text)
   }
   if(family$kind=="fit" && si==find_section("5.5"))
-    for(note in c(pmx_fit_optimization_note(result$final),pmx_fit_simulator_note(dir))) doc <- paragraph(doc,note)
+    for(note in pmx_fit_simulator_note(dir)) doc <- paragraph(doc,note)
   if(family$kind=="fit" && si==find_section("5.5") &&
      !any(grepl("CWRES diagnostics",figure_caption,ignore.case=TRUE)))
     doc <- paragraph(doc,"No native CWRES diagnostic was available in the current report assets; no replacement residuals were calculated for presentation.")
+  if(family$kind=="fit" && identical(block$id,"pmx-section-exposure") &&
+     any(grepl(" ratio to baseline at ",figure_caption,fixed=TRUE)))
+    doc <- paragraph(doc,"The ratio divides the predicted response at the comparison time by the predicted baseline response. A ratio of 1 indicates no change.")
   impact_prefix <- if(fam=="tmdd") "5.7" else "5.6"
-  if(family$kind=="fit" && si==find_section(impact_prefix) &&
+  if(legacy && family$kind=="fit" && si==find_section(impact_prefix) &&
      !any(vapply(figure_sections,function(j) !is.na(j) && startsWith(sections[[j]]$t,impact_prefix),TRUE)))
     doc <- paragraph(doc,"No evaluable covariate-impact figures were available in the current frozen report inputs; this is not evidence of no covariate effect.")
-  if(!is.na(summary_section) && si==summary_section) for(text in prose) doc <- paragraph(doc,text)
+  if(family$kind!="fit" && !is.na(summary_section) && si==summary_section) for(text in prose) doc <- paragraph(doc,text)
   if(!is.na(methods_section) && si==methods_section) {
     if(family$kind=="regression") {
       if(fam!="er") for(m in result$models) if(clean(m$formula)) doc <- paragraph(doc,paste0(m$endpoint,": ",m$formula,"."))
@@ -861,14 +904,14 @@ for(si in seq_along(sections)) {
     if(fam=="er" && grepl("base model",tm$caption[i],ignore.case=TRUE) && !"--no-figures" %in% args)
       for(fi in setdiff(which(figure_sections==si & figure_role=="base_curve"),emitted_figures)) doc <- add_manifest_figure(doc,fi)
   }
-  if(family$kind=="regression") {
+  if(legacy && family$kind=="regression") {
     for(mi in which(model_sections==si)) {
       m <- result$models[[mi]]
-      if(fam=="er" && er_same_full(m)) next
-      full_rows <- if(fam=="er" && nrow(tm)) which(table_sections==si & grepl("full model",tm$caption,ignore.case=TRUE) &
+      if((fam=="er" && er_same_full(m)) || (fam=="cqtc" && isTRUE(result$base_equals_final))) next
+      full_rows <- if(fam=="er" && nrow(tm)) which(table_sections==si & grepl("(full|final) model",tm$caption,ignore.case=TRUE) &
                                       grepl(m$endpoint,tm$caption,fixed=TRUE)) else if(fam=="cqtc" &&
                                       isTRUE(result$full_equals_final) && nrow(tm))
-        which(table_sections==si & grepl("full model parameter estimates",tm$caption,ignore.case=TRUE)) else integer()
+        which(table_sections==si & grepl("(full|final) model parameter estimates",tm$caption,ignore.case=TRUE)) else integer()
       full_present <- any(vapply(full_rows,function(i) nrow(read.csv(safe_asset(tables,tm$file[i]),
                                          check.names=FALSE,stringsAsFactors=FALSE))>0,TRUE))
       if(full_present) next
@@ -891,48 +934,32 @@ for(si in seq_along(sections)) {
             list(row=row,column="Parameter",prefix=prefixes[row]))
           indent_rows <- which(startsWith(tab$Parameter,"\u00a0"))
           tab$Parameter[indent_rows] <- sub("^\u00a0","",tab$Parameter[indent_rows])
-        } else if(fam=="er") for(column in c("Estimate","Standard error")) tab[[column]] <- er_format_coef(tab[[column]])
-        label <- if(fam=="er") paste("Parameter estimates of",m$endpoint,if(m$kind=="OR") "logistic regression" else "Cox regression","full model") else paste(m$endpoint,"final model estimates")
+        } else for(column in c("Estimate","Standard error"))
+          tab[[column]] <- pmx_report_estimate(tab[[column]],"NE")
+        label <- paste("Final model parameter estimates for",m$endpoint,
+           if(fam=="er") if(m$kind=="OR") "logistic regression" else "Cox regression")
         doc <- add_table(doc,tab,paste0("Table ",table_no,". ",label),bold_prefixes=parameter_styles,indent_rows=indent_rows)
       }
     }
   }
-  if(fam=="ppk" && si==find_section("Appendix C:") &&
-     !any(table_sections==si & grepl("covariate search run record|scm run record",tm$caption,ignore.case=TRUE))) {
-    rec <- result$rec
-    if(is.null(rec) || !nrow(rec)) stop("PPK_SCM_RECORD_REQUIRED: frozen SCM record missing; do not rerun fits for formatting")
-    rec <- pmx_fit_scm_display(rec)
-    rec[] <- lapply(rec,function(x) {x <- as.character(x);x[is.na(x)] <- "";x})
+  if(family$kind=="fit" && si==find_section("Appendix C:") && NROW(result$rec)>0L &&
+     !any(table_sections==si & pmx_fit_scm_caption(tm$caption))) {
     table_no <- table_no+1L
-    doc <- add_table(doc,rec,paste0("Table ",table_no,". Covariate search run record (forward and backward steps)"))
+    doc <- add_table(doc,pmx_fit_scm_appendix(result$rec),
+      paste0("Table ",table_no,". Covariate search run record (forward and backward steps)"))
   }
   if(family$kind=="fit") for(state in c("base","final")) {
     destination <- find_section(if(state=="base") "5.2" else "5.4")
-    if(!is.na(destination) && si==destination) {
-      fitted <- result[[state]]
-      if(family$kind=="fit") {
-        supplied <- which(table_sections==si & grepl(if(state=="base") "base model parameter estimates" else
-          "population parameter estimates|final model parameter estimates",tm$caption,ignore.case=TRUE))
-        if(length(supplied)) next
-        tab <- pmx_fit_parameter_table(fitted,if(state=="base") result$initial_ctl else result$ctl,if(state=="final") result$added else list())
-        if(!is.null(tab) && nrow(tab)) {
-          table_no <- table_no+1L
-          doc <- add_table(doc,tab,paste0("Table ",table_no,". ",state," model parameter estimates"))
-        }
-        next
-      }
-      tab <- tryCatch(as.data.frame(fitted$parFixedDf),error=function(e) NULL)
-      if(!is.null(tab) && nrow(tab)) {
-        # A frozen parFixedDf can already carry a column named "Parameter" (run_pipeline.R:610 does
-        # pf$Parameter <- rownames(pf)). Prepending the row names then yields TWO columns with that
-        # name and flextable() dies with "duplicated col_keys: Parameter". Drop the pre-existing
-        # column first - the row names are the authoritative parameter labels here.
-        tab <- tab[, setdiff(names(tab),"Parameter"), drop=FALSE]
-        if(!"Parameter" %in% names(tab)) tab <- data.frame(Parameter=rownames(tab),tab,check.names=FALSE,row.names=NULL)
-        tab <- tab[, make.unique(names(tab)), drop=FALSE]
-        table_no <- table_no+1L
-        doc <- add_table(doc,tab,paste0("Table ",table_no,". ",state," model parameter estimates"))
-      }
+    if(is.na(destination) || si!=destination) next
+    captions <- vapply(tm$caption,display_caption,"")
+    for(entry in fit_tables[[state]]) {
+      present <- entry$caption %in% captions
+      if(!present && length(fit_tables[[state]])==1L)
+        present <- any(table_sections==si & grepl(if(state=="base") "^base model parameter estimates$" else
+          "^(population parameter estimates|final model parameter estimates)$",captions,ignore.case=TRUE))
+      if(present || !NROW(entry$table)) next
+      table_no <- table_no+1L
+      doc <- add_table(doc,entry$table,paste0("Table ",table_no,". ",entry$caption))
     }
   }
   if(!"--no-figures" %in% args) for(i in setdiff(which(figure_sections==si),emitted_figures)) doc <- add_manifest_figure(doc,i)
@@ -962,6 +989,10 @@ relative_asset <- function(p) {
   root <- paste0(normalizePath(dir,winslash="/"),"/"); path <- normalizePath(p,winslash="/")
   if(startsWith(path,root)) substring(path,nchar(root)+1L) else path
 }
+dose_file <- file.path(dir,if(Sys.getenv("PMX_LAYOUT")=="flat") "table" else file.path("02_html","table"),
+  "_dose_group_prediction_evidence.csv")
+dose_evidence <- if(family$kind=="fit" && file.exists(dose_file)) read.csv(dose_file,stringsAsFactors=FALSE) else NULL
+if(!is.null(dose_evidence)) assets <- unique(c(assets,dose_file))
 evidence <- list(schema=1L,source_md5=bundle$md5,source_file=relative_asset(bundle$path),references=report_references,files=lapply(assets,function(p) list(file=relative_asset(p),md5=unname(tools::md5sum(p)))))
 if(family$kind=="fit") {
   policy <- pmx_narrative_policy(dir,fam)
@@ -974,7 +1005,7 @@ if(family$kind=="fit") {
     required_sections=c("Discussion","Conclusion"),required_result_targets=targets)
 }
 dir.create(file.path(dir,"output"),recursive=TRUE,showWarnings=FALSE)
-if(fam %in% c("er","cqtc")) {
+if(pmx_is_type(fam,"regression")) {
   context_result <- bundle$result
   for(nm in c("labels","units")) if(!is.null(context_result$covariates[[nm]]))
     context_result$covariates[[nm]] <- as.list(context_result$covariates[[nm]])
@@ -984,16 +1015,23 @@ if(fam %in% c("er","cqtc")) {
     dataframe="rows",digits=NA,na="null",null="null")
 }
 if(family$kind=="fit") {
+  assessment <- result$assessment
+  chat_diagnostics <- lapply(assessment$optimization[intersect(c("pk","base","final"),names(assessment$optimization))],
+    function(quality) if(length(quality$problems) || length(quality$warnings))
+      list(state=quality$state,problems=quality$problems,warnings=quality$warnings))
+  chat_diagnostics <- Filter(Negate(is.null),chat_diagnostics)
+  assessment$optimization <- NULL
   context_result <- list(family=fam,data_md5=result$data_md5,selection=result$selection,
     n_subjects=result$n_subjects,n_observations=result$n_observations,criterion=result$criterion,
     p_forward=result$p_forward,p_backward=result$p_backward,chosen=result$chosen,refs=as.list(result$refs),
     data_spec=pmx_fit_metadata()$spec,category_labels=pmx_fit_metadata()$levels,
-    covariance=result$covariance,covariate_assessment=result$assessment,control_stream=result$ctl,section_results=result$section_results,
-    base_parameters=pmx_fit_parameter_table(result$base,result$initial_ctl),
-    final_parameters=pmx_fit_parameter_table(result$final,result$ctl,result$added),search_record=pmx_fit_scm_display(result$rec))
+    covariance=result$covariance,covariate_assessment=assessment,estimation=result$estimation$mode,control_stream=result$ctl,section_results=result$section_results,
+    dose_group_predictions=dose_evidence,
+    base_parameters=if(identical(result$estimation$mode,"sequential_pk")) fit_tables$base else if(length(fit_tables$base)) fit_tables$base[[1L]]$table,
+    final_parameters=fit_tables$final[[1L]]$table,search_record=pmx_fit_scm_display(result$rec))
   context <- file.path(dir,"output","report_context.json")
   jsonlite::write_json(list(schema=1L,family=fam,source_md5=bundle$md5,
-    source_file=relative_asset(bundle$path),result=context_result),context,
+    source_file=relative_asset(bundle$path),result=context_result,chat_diagnostics=chat_diagnostics),context,
     pretty=TRUE,auto_unbox=TRUE,dataframe="rows",digits=NA,na="null",null="null")
   evidence$family <- fam
   evidence$files <- c(evidence$files,list(list(file=relative_asset(context),md5=unname(tools::md5sum(context)))))

@@ -132,7 +132,7 @@ function printPollRefusal(id, v) {
 // carry a decision (gate table, fits, errors, the segfault banner) and drop the scroll.
 const KEEP_RE = /^(CHAIN_|LADDER_|SCM_|S1_|S2_|S3_|S4_|S5_|STAGES_|KEY|PARSE|OFV|BIC|CONVERGE|MIRROR_|RSUB_|PROBE|CACHE|FIT_|NARRATIVE_|WORD_|NCA_|INIT_|INITIALS)/;
 const HIT_RE = /\b(error|Error|ERROR|warning|Warning|caught segfault|Execution halted|not converged|NA\/NaN|killed|Timeout|timed out)\b/;
-const HANDOFF_RE = /^(?:CHAIN_GATE\b|CHAIN_(?:DONE|COVARIANCE_DONE|CHECKPOINT|DEFER|NARRATIVE_REQUIRED)\b|STAGES_(?:CHECKPOINT|DEFER)\b|LADDER_(?:OK|PARTIAL|NEXT|STOP|BLOCKED|EXPORT_REQUIRED)\b|NARRATIVE_REQUIRED\b)/;
+const HANDOFF_RE = /^(?:CHAIN_GATE\b|CHAIN_(?:DONE|REPORT_FILES|COVARIANCE_DONE|CHECKPOINT|DEFER|NARRATIVE_REQUIRED)\b|STAGES_(?:CHECKPOINT|DEFER)\b|LADDER_(?:OK|PARTIAL|NEXT|STOP|BLOCKED|EXPORT_REQUIRED)\b|NARRATIVE_REQUIRED\b)/;
 
 function digest(text, { head = 6, tail = 24, maxHits = 25 } = {}) {
   if (!text) return '';

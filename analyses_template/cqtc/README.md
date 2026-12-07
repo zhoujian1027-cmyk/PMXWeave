@@ -1,7 +1,7 @@
 # Concentration-QTc analysis
 
 Use the study's time-matched concentration/QTc table and study pmx_config.R.
-Read references/report_rules.md for covariate intake, report interpretation and
+Read [report rules](../../references/report_rules.md) for covariate review, report interpretation and
 completion; shared Word presentation is documented in word-report/README.md.
 
 ## Run
@@ -58,14 +58,11 @@ selection of the actual data file.
 The base uses concentration and the available baseline QTcF adjustment, with a
 random slope, random intercept or fixed-effects structure selected from the data
 and reused across comparisons. The final model adds retained optional covariates.
-Reports include population summaries, exploratory figures, parameter estimates,
-covariate screening, diagnostics and concentration-response predictions.
+The first job publishes `CQTC_report.html` with data summaries, exploratory figures,
+model estimates, covariate screening, diagnostics and concentration-QTcF predictions.
+The structured results and evidence under `output/`, `figure/` and `table/` support Word.
 
-CQTC_report.html and CQTC_report.docx are published in the study root. Structured
-results and evidence are under output/; figures and tables use figure/ and table/.
-Follow references/study_layout.md for the complete study layout.
-
-For a full report, use the current evidence to author Discussion and Conclusion
-under references/report_rules.md. Refresh Word from existing results with
-analyses_template/tools/run_cqtc.sh <study> --word-only --async. This does not
-refresh HTML. A completed report requires no resubmission.
+`CQTC_report.docx` is the formal report. Use the current estimates, units, uncertainty,
+evaluated range, relevant predictions and diagnostics to author Discussion and Conclusion.
+Follow the [HTML and Word deliverable rules](../../references/report_rules.md#html-and-word-deliverables)
+and collect the returned `--word-only --async` job. Deliver the existing HTML with the completed Word.

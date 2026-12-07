@@ -24,7 +24,6 @@ RACE,Race,Recorded race category.,categorical,,1,White,confirmed,Category coding
 RACE,Race,Recorded race category.,categorical,,2,Asian,confirmed,Category coding explicitly confirmed by the user.,,not_applicable
 RACE,Race,Recorded race category.,categorical,,3,Black or African American,confirmed,Category coding explicitly confirmed by the user.,,not_applicable
 RACE,Race,Recorded race category.,categorical,,4,Other,confirmed,Category coding explicitly confirmed by the user.,,not_applicable
-WTBL,Baseline body weight,Baseline body-weight alias; exactly duplicates BW in the current dataset.,continuous,kg,,,confirmed,"Keep the original column, but do not count BW and WTBL as independent covariates.",,confirmed
 BMI,Body mass index,Baseline body mass index.,continuous,kg/m2,,,confirmed,Definition and unit explicitly confirmed by the user.,,confirmed
 ALB,Albumin,Baseline albumin concentration.,continuous,g/dL,,,confirmed,Definition and unit explicitly confirmed by the user.,,confirmed
 CRCL,Creatinine clearance,Baseline creatinine clearance.,continuous,mL/min,,,confirmed,Definition and unit explicitly confirmed by the user.,,confirmed

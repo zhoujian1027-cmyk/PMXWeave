@@ -21,7 +21,7 @@ function run(args) {
       child=null;
       // Queue logs retain full evidence; return only transitions and actionable errors to the model.
       const lines=text.split(/\r?\n/);
-      const key=/^(?:CHAIN_(?:JOB |JOB_RUNNING|DONE|COVARIANCE_DONE|CHECKPOINT|DEFER|NARRATIVE_REQUIRED|SIMULATOR_REQUIRED|NEXT|NO_PROGRESS|FAIL|SUBMIT_FAIL|PROGRESS_ERROR|PARTIAL)|NCA_(?:OK|NOT_AVAILABLE)|RSUB_(?:JOB |RESULT_MISSING|NO_SUCH_JOB|WATCH_BLOCKED)|STAGES_(?:CHECKPOINT|DEFER)|NARRATIVE_REQUIRED|S2_(?:SIMULATOR_REQUIRED|TRANSLATION_REASON|MODEL_CONTRACT_UNSUPPORTED)|QUEUE_GUARD_(?:BUSY|BACKOFF))\b|^\s*\d+ lines,.*log /;
+      const key=/^(?:CHAIN_(?:JOB |JOB_RUNNING|DONE|PROFILE|REPORT_FILES|COVARIANCE_DONE|CHECKPOINT|DEFER|NARRATIVE_REQUIRED|SIMULATOR_REQUIRED|NEXT|NO_PROGRESS|FAIL|SUBMIT_FAIL|PROGRESS_ERROR|PARTIAL)|NCA_(?:OK|NOT_AVAILABLE)|RSUB_(?:JOB |RESULT_MISSING|NO_SUCH_JOB|WATCH_BLOCKED)|STAGES_(?:CHECKPOINT|DEFER)|NARRATIVE_REQUIRED|S2_(?:SIMULATOR_REQUIRED|TRANSLATION_REASON|MODEL_CONTRACT_UNSUPPORTED)|QUEUE_GUARD_(?:BUSY|BACKOFF))\b|^\s*\d+ lines,.*log /;
       const summary=lines.filter(line=>key.test(line)).slice(-18).join('\n');
       if(summary)console.log(summary);
       if(code!==0 && code!==3 && !/^NARRATIVE_REQUIRED/m.test(text))console.error(lines.slice(-20).join('\n').slice(-3000));
@@ -72,7 +72,7 @@ export async function followChain(args,{execute=run,handoff,emit=console.log}={}
 async function main() {
   const args=process.argv.slice(2);
   if(!args[0] || args[0].startsWith('--') || args.slice(1).some(a=>a==='--sync' || a==='--screen' || a.startsWith('--models=') || a==='--follow-chain'))
-    throw new Error('usage: run_analysis.sh --follow-chain <study> --family=ppk|pkpd|tmdd --data=<file>; supply/select the base first; do not combine --sync or --screen/--models');
+    throw new Error('usage: run_analysis.sh --follow-chain <study> --family=nlme|ppk|pkpd|tmdd --data=<file>; supply/select the base first; do not combine --sync or --screen/--models');
   const dir=fs.realpathSync(args[0]);
   const onSignal=signal=>{
     interrupted=true;console.error(`CHAIN_FOLLOW_INTERRUPTED ${signal}; queued R work remains intact; resume the same controller command`);

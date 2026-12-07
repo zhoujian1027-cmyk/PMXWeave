@@ -21,15 +21,15 @@ stage_require("s4", "s2")
 cat("=== S4 html:", FAM, "in", getwd(), "===\n")
 stage_invalidate(c("s4","s3","s5"))
 
-rmd <- paste0(FAM, "_report.Rmd")
+rmd <- pmx_fit_report_template(FAM)
 if (!file.exists(rmd)) stop("S4: ", rmd, " is not in ", getwd(),
-  " - copy the family template from analyses_template/<fam>/ first", call. = FALSE)
+  " - stage the selected NLME report template first", call. = FALSE)
 
-out <- paste0(FAM, "_report.html")
+out <- pmx_fit_report_file(FAM,"html")
 if (file.exists(abs_root(out))) unlink(abs_root(out))   # a stale HTML must never satisfy the gate
 figdir <- abs_root(gpath("html", "_knit_figures"))
 if (!dir.exists(figdir)) dir.create(figdir, recursive = TRUE, showWarnings = FALSE)
-Sys.setenv(PMX_RMD = normalizePath(rmd), PMX_HTML_OUT = abs_root(out))
+Sys.setenv(PMX_RMD = normalizePath(rmd), PMX_HTML_OUT = abs_root(out), PMX_REPORT_PROFILE = FAM)
 expr <- sprintf(paste0("knitr::opts_chunk$set(fig.path=%s); ",
                        "rmarkdown::render(Sys.getenv('PMX_RMD'), output_file=Sys.getenv('PMX_HTML_OUT')%s)"),
                 shQuote(paste0(figdir, "/")),

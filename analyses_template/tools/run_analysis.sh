@@ -73,11 +73,11 @@ if [ -n "${MODE:-}" ]; then
     *) echo "CHAIN_PARTIAL $MODE_ID finished with $COUNT/6 gates DONE" >&2; exit 1;;
   esac
 fi
-DIR=${1:-}; [ -n "$DIR" ] || { echo "usage: run_analysis.sh <analysis-dir> --family=ppk|pkpd|tmdd --data=<file> [--screen --models=a.ctl,b.ctl] [--depots=N] [--tau=H] [--route=iv|oral|sc] [--blq=exclude|keep] [--blq-factor=F] [--dose-split=auto|single|total] [--impute-lambda-z=cohort|off] [--cand-max=6] [--manual-select] [--skip-nca|--run-nca] [--nca-dv-column=DV --dv-scale=raw] [--covariance-only|--from=s2|--from=s4|--from=s5] [--sync]" >&2
+DIR=${1:-}; [ -n "$DIR" ] || { echo "usage: run_analysis.sh <analysis-dir> --family=nlme|ppk|pkpd|tmdd --data=<file> [--screen --models=a.ctl,b.ctl] [--depots=N] [--tau=H] [--route=iv|oral|sc] [--blq=exclude|keep] [--blq-factor=F] [--dose-split=auto|single|total] [--impute-lambda-z=cohort|off] [--cand-max=6] [--manual-select] [--skip-nca|--run-nca] [--nca-dv-column=DV --dv-scale=raw] [--covariance-only|--from=s2|--from=s4|--from=s5] [--sync]" >&2
   echo "       run_analysis.sh --attach <id> | --watch <id> | --status <id>   (wait for / inspect an already submitted chain job; --async is the default)" >&2; exit 2; }
 shift
 DIR=$(cd "$DIR" && pwd) || exit 2
-FAMILY=ppk; CHAIN_ONLY=""; CHAIN_FROM=""; DATA=""; MODELS=""; JOBS=3; MAXFIT=9999; DO_SCREEN=0; SKIP_NCA=0; RUN_NCA=0; LAYOUT=convention; REFRESH=0; NCA_FLAGS=""; CAND_MAX=6; MANUAL_SELECT=0; ASYNC=1
+FAMILY=auto; CHAIN_ONLY=""; CHAIN_FROM=""; DATA=""; MODELS=""; JOBS=3; MAXFIT=9999; DO_SCREEN=0; SKIP_NCA=0; RUN_NCA=0; LAYOUT=convention; REFRESH=0; NCA_FLAGS=""; CAND_MAX=6; MANUAL_SELECT=0; ASYNC=1
 for a in "$@"; do case "$a" in
   --family=*) FAMILY=${a#--family=};;
   --data=*) DATA=${a#--data=};;
@@ -110,13 +110,12 @@ fi
 [ "$CHAIN_ONLY" != s1c ] || { SKIP_NCA=1; DO_SCREEN=0; }
 [ -z "$CHAIN_FROM" ] || { SKIP_NCA=1; DO_SCREEN=0; }
 [ -z "$CHAIN_FROM" ] || [ -z "$CHAIN_ONLY" ] || { echo "CHAIN_FAIL choose --from=s2/s4/s5 or --covariance-only" >&2; exit 2; }
-case "$FAMILY" in ppk|pkpd|tmdd) ;; *) echo "Use run_er.sh or run_cqtc.sh for regression families" >&2; exit 2;; esac
 case "$JOBS:$MAXFIT" in *[!0-9:]*|0:*|*:0) echo "jobs and maxfit must be positive integers" >&2; exit 2;; esac
 if [ -z "$DATA" ]; then
   set -- "$DIR"/*.csv "$DIR"/*.dat "$DIR"/*.txt "$DIR"/*.tab
   for f in "$@"; do
     [ -f "$f" ] || continue
-    case "$(basename "$f")" in covariates.csv|ladder_table.csv|nca_initials.*|.nca_initials.*) continue;; esac
+    case "$(basename "$f")" in data_spec.csv|covariates.csv|ladder_table.csv|nca_initials.*|.nca_initials.*) continue;; esac
     [ -z "$DATA" ] || { echo "CHAIN_FAIL several data files; pass --data" >&2; exit 2; }
     DATA=$f
   done
@@ -125,7 +124,16 @@ case "$DATA" in /*) ;; *) DATA="$DIR/$DATA";; esac
 [ -f "$DATA" ] || { echo "CHAIN_FAIL missing data: $DATA" >&2; exit 2; }
 DATA=$(cd "$(dirname "$DATA")" && pwd)/$(basename "$DATA")
 [ "$(dirname "$DATA")" = "$DIR" ] || { echo "Use the directory containing the data as analysis-dir" >&2; exit 2; }
+REQUESTED_FAMILY=$FAMILY
+PROFILE=$("$NODE" "$SELF/analysis_profiles.mjs" "$FAMILY" nlme "$DATA" "$DIR/base_model.ctl") || exit 2
+PROFILE_TEMPLATE=$(printf '%s\n' "$PROFILE" | cut -d ' ' -f 2)
+FAMILY=$(printf '%s\n' "$PROFILE" | cut -d ' ' -f 5)
+[ "$FAMILY" != nlme ] || [ "$RUN_NCA" = 1 ] || SKIP_NCA=1
+echo "CHAIN_PROFILE $FAMILY"
 sh "$SELF/rpath.sh" check "$DIR" >/dev/null 2>&1 || { echo "CHAIN_FAIL analysis directory is not visible on the R shared mount" >&2; exit 2; }
+if [ "$REQUESTED_FAMILY" = auto ] && [ "$FAMILY" != nlme ] && [ -z "$CHAIN_FROM" ] && [ -z "$CHAIN_ONLY" ]; then
+  "$NODE" "$SELF/analysis_profiles.mjs" --prepare-published "$FAMILY" "$DATA" || exit 2
+fi
 HDIR=$(sh "$SELF/rpath.sh" container "$DIR")
 HDATA="$HDIR/$(basename "$DATA")"
 if [ "$LAYOUT" = flat ]; then SCREEN="$DIR"; HTMLD="$DIR"; WORDD="$DIR"; else SCREEN="$DIR/01_screen"; HTMLD="$DIR/02_html"; WORDD="$DIR/03_word"; fi
@@ -215,6 +223,12 @@ if [ "$DO_SCREEN" = 1 ]; then
 fi
 [ -f "$DIR/base_model.ctl" ] || { echo "CHAIN_NEEDS_MODELS author base_model.ctl or candidates using the available NCA digest or template starts, then resume"; exit 2; }
 MIRROR="$DIR/.pmx/pmx_workspace"
+STAGED_RMD="$HTMLD/${PROFILE_TEMPLATE##*/}"
+PREVIOUS_TEMPLATE="$MIRROR/analyses_template/$PROFILE_TEMPLATE"
+if [ -f "$STAGED_RMD" ] && [ -f "$PREVIOUS_TEMPLATE" ] &&
+   cmp -s "$STAGED_RMD" "$PREVIOUS_TEMPLATE"; then
+  REFRESH=1
+fi
 # The container cannot see $WS, so the toolkit and the report stages are mirrored into the analysis
 # dir. Staging is owned by analyses_template/tools/mirror_toolkit.sh - this script and fit_ladder.sh used to stage the
 # SAME path from two different sources (analyses_template/tools/ + word-report/ here, analyses_template/tools/ only there), so each call
@@ -226,9 +240,11 @@ case "$MIR" in
 esac
 printf '%s\n' "$MIR" | grep '^MIRROR_SYNC'
 HTOOLKIT_CONTAINER=$(printf '%s\n' "$MIR" | sed -n 's/^MIRROR_TOOLKIT //p' | head -1)
-TEMPLATE="$WS/analyses_template/$FAMILY/${FAMILY}_report.Rmd"
+TEMPLATE="$WS/analyses_template/$PROFILE_TEMPLATE"
 [ -f "$TEMPLATE" ] || { echo "CHAIN_FAIL missing report template" >&2; exit 1; }
-if [ ! -f "$HTMLD/${FAMILY}_report.Rmd" ] || [ "$REFRESH" = 1 ]; then cp "$TEMPLATE" "$HTMLD/"; fi
+if [ ! -f "$STAGED_RMD" ] || [ "$REFRESH" = 1 ]; then
+  if ! cmp -s "$STAGED_RMD" "$TEMPLATE"; then cp "$TEMPLATE" "$STAGED_RMD" || exit 1; fi
+fi
 HSTAGES="$HDIR/.pmx/pmx_workspace/word-report/stages"
 # A report stage runs inside ONE queue job, so its own guard must sit below the worker cap: the old
 # 840 s default left nothing for the container and the result write, which is how a stage can be
@@ -280,7 +296,11 @@ if(st %in% c(124L,137L)) {
     pmx_covariance_state("TIMED_OUT","Search estimates complete; covariance job timed out; no report completion")
 }
 if(st==0L && .only=="s1c") cat("CHAIN_COVARIANCE_DONE final uncertainty complete; full report may still be pending\n")
-for(s in c("s1","s1c","s2","s4","s3","s5")) cat("CHAIN_GATE",s,if(stage_current(s,FAM)) "DONE" else "PENDING","\n")
+.finished <- setNames(vapply(STAGES,stage_current,TRUE,fam=FAM),STAGES)
+for(s in c("s1","s1c","s2","s4","s3","s5")) cat("CHAIN_GATE",s,if(.finished[s]) "DONE" else "PENDING","\n")
+if(st==0L && all(.finished))
+  cat("CHAIN_REPORT_FILES ",jsonlite::toJSON(list(html=pmx_fit_report_file(FAM,"html"),
+      word=pmx_fit_report_file(FAM,"docx")),auto_unbox=TRUE),"\n",sep="")
 quit(status=st)
 R
 } > "$JOB"
@@ -367,7 +387,7 @@ while [ "$i" -le "$JOBS" ]; do
   if [ "$RC" = 0 ] && printf '%s\n' "$OUT" | grep -q '^CHAIN_COVARIANCE_DONE'; then echo "CHAIN_COVARIANCE_DONE $MODE_ID"; exit 0; fi
   if printf '%s\n' "$OUT" | grep -q '^STAGES_CHECKPOINT'; then echo "CHAIN_CHECKPOINT $MODE_ID - continue the next stage in a fresh job; do not repeat completed work"; exit 3; fi
   if printf '%s\n' "$OUT" | grep -q '^STAGES_DEFER stage '; then echo "CHAIN_DEFER $MODE_ID finished its window; continue the wrapper once with valid caches; do not reattach to this completed id"; exit 3; fi
-  if [ "$RC" = 0 ] && [ "$COUNT" = 6 ]; then echo "CHAIN_DONE $DIR/${FAMILY}_report.html $DIR/${FAMILY}_report.docx"; share_owner "$DIR/.pmx"; exit 0; fi
+  if [ "$RC" = 0 ] && [ "$COUNT" = 6 ]; then echo "CHAIN_DONE $DIR"; share_owner "$DIR/.pmx"; exit 0; fi
   if printf '%s\n' "$OUT" | grep -q '^STAGES_CHECKPOINT'; then
     echo "CHAIN_CHECKPOINT next stage needs a fresh job; completed stages are preserved"; exit 3
   fi

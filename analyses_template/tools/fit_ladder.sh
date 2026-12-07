@@ -32,25 +32,9 @@ trap 'echo "LADDER_INTERRUPTED signal=$1 - the round KEEPS RUNNING on the worker
 
 WSROOT=$(cd "$SELF/../.." && pwd)
 DIR="$1"; shift 2>/dev/null
-[ -n "$DIR" ] || { echo "usage: fit_ladder.sh <analysis-dir> [--family=..] [--data=..] [--models=..] [--maxfit=9999] [--cores=14] [--export-only] [--new-round] [--limit=0] [--cmt-obs=auto] [--endpoint=\"..\"] [--sync|--async]"; exit 2; }
+[ -n "$DIR" ] || { echo "usage: fit_ladder.sh <analysis-dir> --family=nlme|ppk|pkpd|tmdd [--data=..] [--models=..] [--maxfit=9999] [--cores=14] [--export-only] [--new-round] [--limit=0] [--cmt-obs=auto] [--endpoint=\"..\"] [--sync|--async]"; exit 2; }
 DIR=$(cd "$DIR" 2>/dev/null && pwd) || { echo "LADDER_FAIL no such directory"; exit 0; }
-HDIR=$(sh "$SELF/rpath.sh" container "$DIR") || { echo "LADDER_FAIL study path is outside configured R mounts" >&2; exit 2; }
-
-# --- toolkit staging ---------------------------------------------------------
-# Resolve source relative to this script. If it is outside configured R mounts,
-# mirror_toolkit.sh stages the complete toolkit with one content stamp; no partial copies.
-if HTOOLKIT=$(sh "$SELF/rpath.sh" container "$WSROOT" 2>/dev/null); then :
-else
-MIR=$(sh "$SELF/mirror_toolkit.sh" "$DIR")
-     printf '%s\n' "$MIR" | grep '^MIRROR_SYNC' | sed 's/^MIRROR_SYNC /LADDER_MIRROR_SYNC /'
-     HTOOLKIT=$(printf '%s\n' "$MIR" | sed -n 's/^MIRROR_TOOLKIT //p' | head -1)
-     case "$MIR" in
-       *MIRROR_FAIL*) printf '%s\n' "$MIR"; echo "LADDER_FAIL toolkit staging failed"; exit 0;;
-     esac
-     [ -n "$HTOOLKIT" ] || { echo "LADDER_FAIL toolkit mirror not reported"; exit 0; }
-fi
-
-FAMILY=ppk; DATA=""; MODELS=""; MAXFIT="${PMX_MAXFIT:-9999}"; MC_CORES="${PMX_MC_CORES:-6}"; CAND_MAX="${PMX_CAND_MAX:-6}"; MANUAL="${PMX_MANUAL_SELECT:-0}"
+FAMILY=; DATA=""; MODELS=""; MAXFIT="${PMX_MAXFIT:-9999}"; MC_CORES="${PMX_MC_CORES:-6}"; CAND_MAX="${PMX_CAND_MAX:-6}"; MANUAL="${PMX_MANUAL_SELECT:-0}"
 EXPORT_ONLY=0; NEW_ROUND=0
 ASYNC=1; [ "${PMX_SUBMIT_MODE:-submit}" = sync ] && ASYNC=0
 CMT_OBS="${PMX_CMT_OBS:-auto}"; ENDPOINT="${PMX_ENDPOINT:-}"; LIMIT_S="${PMX_LIMIT_S:-0}"
@@ -74,6 +58,24 @@ for a in "$@"; do case "$a" in
   --async) ASYNC=1;;
   *) echo "LADDER_FAIL unknown option $a"; exit 0;;
 esac; done
+[ -n "$FAMILY" ] || { echo "LADDER_PROFILE_REQUIRED: pass --family=nlme or a compatible NLME profile" >&2; exit 2; }
+"${NODE:-node}" "$SELF/analysis_profiles.mjs" "$FAMILY" nlme >/dev/null || exit 2
+HDIR=$(sh "$SELF/rpath.sh" container "$DIR") || { echo "LADDER_FAIL study path is outside configured R mounts" >&2; exit 2; }
+
+# --- toolkit staging ---------------------------------------------------------
+# Resolve source relative to this script. If it is outside configured R mounts,
+# mirror_toolkit.sh stages the complete toolkit with one content stamp; no partial copies.
+if HTOOLKIT=$(sh "$SELF/rpath.sh" container "$WSROOT" 2>/dev/null); then :
+else
+MIR=$(sh "$SELF/mirror_toolkit.sh" "$DIR")
+     printf '%s\n' "$MIR" | grep '^MIRROR_SYNC' | sed 's/^MIRROR_SYNC /LADDER_MIRROR_SYNC /'
+     HTOOLKIT=$(printf '%s\n' "$MIR" | sed -n 's/^MIRROR_TOOLKIT //p' | head -1)
+     case "$MIR" in
+       *MIRROR_FAIL*) printf '%s\n' "$MIR"; echo "LADDER_FAIL toolkit staging failed"; exit 0;;
+     esac
+     [ -n "$HTOOLKIT" ] || { echo "LADDER_FAIL toolkit mirror not reported"; exit 0; }
+fi
+
 CEILING=$(qb_budget_ladder)
 if [ "$LIMIT_S" -gt "$CEILING" ] 2>/dev/null; then
   echo "LADDER_LIMIT_CLAMP requested=$LIMIT_S ceiling=$CEILING"

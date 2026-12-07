@@ -1,4 +1,4 @@
-$PROBLEM Indirect Response (stim_kout, emax) 2-cpt IV | FOCE
+$PROBLEM Indirect Response (stim_kout, emax) 2-cpt IV | FOCE | response decreases
 
 $INPUT ID TIME DV AMT EVID CMT MDV ADDL II RATE STUDYID BW SEX AGE
 

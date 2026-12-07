@@ -1,0 +1,86 @@
+---
+title: "Regression Analysis Report"
+output:
+  html_document:
+    self_contained: true
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=FALSE,message=FALSE,warning=FALSE,error=FALSE)
+wr <- file.path(".pmx","word-report")
+source(file.path(wr,"analysis_profiles.R"))
+source(file.path(wr,"ppk_report_support.R"))
+source(file.path(wr,"regression_analysis.R"))
+source(file.path(wr,"result_narrative.R"))
+source(file.path(wr,"generic_report.R"))
+source(file.path(".pmx","analyses_template","tools","covariate_intake.R"))
+COVARIATE_REVIEW <- pmx_covariate_intake(Sys.getenv("PMX_CONFIG"),"regression")
+if(!exists("REGRESSION_MODELS") || !is.list(REGRESSION_MODELS) ||
+   !length(REGRESSION_MODELS) || is.null(names(REGRESSION_MODELS)) ||
+   any(!nzchar(names(REGRESSION_MODELS))) || anyDuplicated(names(REGRESSION_MODELS)))
+  stop("REGRESSION_CONFIG: provide a named REGRESSION_MODELS list in pmx_config.R")
+input <- Sys.getenv("PMX_DATA")
+data <- read.csv(input,check.names=FALSE,na.strings=c("",".","NA"))
+base_fields <- unique(unlist(lapply(REGRESSION_MODELS,function(x)
+  if(!is.null(x$formula)) all.vars(stats::as.formula(x$formula))),use.names=FALSE))
+prespecified <- COVARIATE_REVIEW$variable[COVARIATE_REVIEW$role=="prespecified"]
+if(any(!prespecified %in% base_fields))
+  stop("REGRESSION_CONFIG: include prespecified fields in the relevant base formulas")
+max_rse <- pmx_covariate_rse_limit(get0("SCM_MAX_RSE",ifnotfound=100))
+analysis <- lapply(REGRESSION_MODELS,pmx_regression_search,data=data,review=COVARIATE_REVIEW,max_rse=max_rse)
+label <- function(i) {
+  value <- REGRESSION_MODELS[[i]]$label
+  if(is.null(value)) names(REGRESSION_MODELS)[i] else value
+}
+descriptions <- vapply(seq_along(analysis),label,"")
+type <- "regression"
+method <- c(pmx_generic_method(type),sprintf(
+  "Estimated covariate coefficients required a relative standard error of %g%% or less for retention.",max_rse))
+targets <- pmx_standard_results(type)
+data_info <- do.call(rbind,lapply(seq_along(analysis),function(i) {
+  x <- analysis[[i]]
+  data.frame(Endpoint=descriptions[i],Rows=nrow(data),Analyzed=x$n,Excluded=x$excluded)
+}))
+records <- lapply(seq_along(analysis),function(i) {
+  x <- analysis[[i]]
+  list(endpoint=descriptions[i],engine=x$engine,n=x$n,excluded=x$excluded,retained=x$retained,
+    formula=paste(deparse(formula(x$final)),collapse=" "),estimates=pmx_regression_estimates(x$final),
+    base=pmx_regression_estimates(x$base),variance=pmx_regression_variance(x$final),selection=x$search)
+})
+names(records) <- names(analysis)
+out <- Sys.getenv("PMX_OUTPUT_DIR","output")
+dir.create(out,showWarnings=FALSE,recursive=TRUE)
+saveRDS(list(schema=1L,family=type,data_md5=unname(tools::md5sum(input)),models=records,
+  report_sections=list(Methods=method),
+  section_results=setNames(rep(list(character()),length(targets)),targets)),file.path(out,"report_results.rds"))
+```
+
+```{r report, results='asis'}
+pmx_generic_section(type,"methods")
+pmx_generic_text(method)
+pmx_generic_section(type,"data")
+pmx_generic_table(data_info,"Analysis records by endpoint")
+pmx_generic_section(type,"base")
+for(i in seq_along(analysis)) if(!isTRUE(records[[i]]$same_model))
+  pmx_generic_estimate_table(records[[i]]$base,paste("Base model parameter estimates for",descriptions[i]))
+pmx_generic_section(type,"selection")
+for(i in seq_along(analysis)) {
+  x <- analysis[[i]]
+  if(!is.null(x$search) && nrow(x$search))
+    pmx_generic_table(x$search,paste(descriptions[i],"stepwise model comparison"))
+  else pmx_generic_text(paste(descriptions[i],"used the configured base terms."))
+}
+pmx_generic_section(type,"final")
+for(i in seq_along(analysis)) {
+  same <- isTRUE(records[[i]]$same_model)
+  if(same) pmx_generic_text(paste0(descriptions[i],": the base and final models share the same estimates."))
+  pmx_generic_estimate_table(records[[i]]$estimates,paste(if(same) "Base/Final" else "Final",
+    "model parameter estimates for",descriptions[i]))
+  pmx_generic_estimate_table(records[[i]]$variance,paste(descriptions[i],"variance components"))
+}
+pmx_generic_section(type,"diagnostics")
+for(i in seq_along(analysis))
+  pmx_generic_plot(pmx_regression_plot(analysis[[i]],descriptions[i]),paste(descriptions[i],"final model diagnostics"))
+pmx_generic_narrative(type,type,input)
+```

@@ -40,30 +40,10 @@ fi <- which(ARGS_ == "--family")
 if (length(fi)) { FAM_ARG <- ARGS_[fi[1] + 1]; ARGS_ <- ARGS_[-c(fi[1], fi[1] + 1)] }
 SD     <- script_dir()
 if (length(ARGS_)) setwd(ARGS_[1])
-FAMDIR <- file.path(SD, "family")
+source(file.path(SD,"analysis_profiles.R"))
 source(file.path(SD,"scm_parallel.R"))
-if (!dir.exists(FAMDIR)) stop("no family/ folder next to ", file.path(SD, "run_pipeline.R"))
-families <- sub("_model\\.R$", "", basename(list.files(FAMDIR, pattern = "_model\\.R$")))
-if (!length(families)) stop("no family/*_model.R found in ", FAMDIR)
-
-if (is.null(FAM_ARG)) {
-  hit <- character(0)
-  for (f in families) {
-    e <- new.env()
-    ok <- tryCatch({ sys.source(file.path(FAMDIR, paste0(f, "_model.R")), envir = e); TRUE },
-                   error = function(e) FALSE)
-    if (ok && file.exists(e$MODEL$data_csv)) hit <- c(hit, f)
-  }
-  if (!length(hit))
-    stop("cannot tell which family this directory holds (no <id>_data.csv for ",
-         paste(families, collapse = "|"), "); pass --family")
-  FAM_ARG <- hit[1]
-  if (length(hit) > 1) cat("note: several families match this directory, using '",
-                           FAM_ARG, "' (pass --family to choose)\n", sep = "")
-}
-if (!FAM_ARG %in% families)
-  stop("unknown family '", FAM_ARG, "'; available: ", paste(families, collapse = ", "))
-source(file.path(FAMDIR, paste0(FAM_ARG, "_model.R")))     # defines MODEL
+if(is.null(FAM_ARG)) FAM_ARG <- "nlme"
+MODEL <- pmx_nlme_model(FAM_ARG)
 
 pmx_resolve <- function(p) {
   p <- as.character(p)[1]
@@ -73,13 +53,21 @@ pmx_resolve <- function(p) {
   hit <- file.path(root, p)
   if (file.exists(hit)) hit else p
 }
-MODEL$data_csv <- pmx_resolve(Sys.getenv("PMX_DATA", MODEL$data_csv))
+source_data <- Sys.getenv("PMX_DATA",MODEL$data_csv)
+if(!nzchar(source_data)) {
+  root <- Sys.getenv("PMX_ROOT",getwd())
+  candidates <- list.files(root,pattern="[.](csv|tsv|dat)$",full.names=TRUE,ignore.case=TRUE)
+  candidates <- candidates[!tolower(basename(candidates)) %in% c("data_spec.csv","covariates.csv","labels.csv")]
+  if(length(candidates)!=1L) stop("Specify the study data in PMX_DATA")
+  source_data <- candidates[1L]
+}
+MODEL$data_csv <- pmx_resolve(source_data)
 MODEL$model_ctl <- pmx_resolve(MODEL$model_ctl)
 
 req <- c("id", "data_csv", "model_ctl", "read_data", "build", "fit", "candidates",
          "refs", "ref_units", "typical", "labels", "residual", "output")
 miss <- req[!vapply(req, function(f) !is.null(MODEL[[f]]), logical(1))]
-if (length(miss)) stop("family/", FAM_ARG, "_model.R does not define MODEL$",
+if (length(miss)) stop("NLME profile ", FAM_ARG, " does not define MODEL$",
                        paste(miss, collapse = ", "))
 
 theta_block <- function(lines) {
@@ -113,6 +101,10 @@ cov_start <- function(type, nm = NULL) {
     stop("unknown covariate effect type: ", type))
 }
 
+scm_effect_name <- function(parameter,effect)
+  sprintf("theta_%s_%s%s",sub("^TV","",parameter),tolower(effect$cov),
+    if(identical(effect$type,"cat")) effect$level else "")
+
 nonmem_add_cov <- function(lines, effects) {
   lines <- pmx_expand_records(lines)
   lines <- lines[seq_len(length(lines))]
@@ -130,8 +122,7 @@ nonmem_add_cov <- function(lines, effects) {
         if(!is.null(e$exp) && (!valid_number(e$exp) || e$type!="power"))
           stop("SCM_EFFECT_INVALID: fixed exponent must be a finite number for a power effect: ",e$cov)
       }
-      nm <- sprintf("theta_%s_%s%s", sub("^TV", "", p), tolower(e$cov),
-                    if (identical(e$type, "cat")) e$level else "")
+      nm <- scm_effect_name(p,e)
       add_theta <- function() {
         nxt <<- nxt + 1L
         b <- cov_start(e$type, nm)
@@ -161,6 +152,28 @@ nonmem_add_cov <- function(lines, effects) {
 
 source(file.path(SD, "..", "analyses_template","tools", "model_contract.R"))
 if(tolower(Sys.getenv("PMX_EST","focei"))!="focei") stop("FIT_ESTIMATION_METHOD_MISMATCH: screening/SCM require FOCEI throughout")
+cfg <- new.env(parent=globalenv())
+file <- pmx_resolve("pmx_config.R")
+if(file.exists(file)) sys.source(file,cfg)
+if(FAM_ARG=="nlme") {
+  if(!file.exists(file)) stop("PMX_CONFIG_REQUIRED: provide the study pmx_config.R")
+  targets <- get0("SCM_PARAMETERS",cfg,inherits=FALSE)
+  if(!is.character(targets) || anyNA(targets) || any(!grepl("^[A-Za-z][A-Za-z0-9_]*$",targets)) ||
+     anyDuplicated(toupper(targets)))
+    stop("SCM_PARAMETER_SCOPE: set SCM_PARAMETERS to unique direct THETA symbols, or character()")
+  MODEL$scm_parameters <- targets
+}
+sequential <- NULL
+pk_config <- get0("SEQUENTIAL_PK",cfg,inherits=FALSE)
+if(!is.null(pk_config)) {
+  if(FAM_ARG!="nlme" || !is.list(pk_config))
+    stop("SEQUENTIAL_PK: use the generic NLME profile with a sequential PK configuration list")
+  if(any(get0("NLME_ENDPOINTS",cfg,inherits=FALSE)$scale!="model"))
+    stop("SEQUENTIAL_PK: configure raw display scale as model for all fitted endpoints")
+  source(file.path(SD,"..","analyses_template","tools","sequential_pk.R"))
+  sequential <- pmx_sequential_pk(MODEL,pk_config,targets,PHASE,FRESH)
+  MODEL$model_ctl <- sequential$ctl
+}
 MODEL <- pmx_configure_model(MODEL, MODEL$model_ctl, MODEL$data_csv)
 if (FRESH) unlink("_scm_sel_cache", recursive = TRUE)
 dir.create("_scm_sel_cache", showWarnings = FALSE)
@@ -244,8 +257,8 @@ defer <- function(what) {
               what, elapsed(), JOB_BUDGET, n_new_fits, STATE_FILE))
   quit(save = "no", status = 3)
 }
-budget_guard <- function(tag, cov) {
-  need <- if(isTRUE(cov)) MIN_COV_FIT_S*JOB_BUDGET else fit_need()
+budget_guard <- function(tag,cov,precision=FALSE) {
+  need <- if(isTRUE(cov) && !precision) MIN_COV_FIT_S*JOB_BUDGET else fit_need()
   pmx_scm_admit(need,JOB_BUDGET-elapsed(),JOB_BUDGET,defer,tag)
 }
 
@@ -313,12 +326,6 @@ warm_from <- function(fit, tag) {
               length(START_EFFECTS), basename(START_CTL)))
   invisible(START_CTL)
 }
-# A FOCEI solution can stop in a shallow optimum where a multiplicative typical value stays at
-# its authored initial estimate while the corresponding EBEs absorb the difference (mean ETA
-# materially non-zero). Population predictions are then biased - for a PD/turnover endpoint this
-# shows up as systematic PD under-prediction and upward-shifted CWRES - even though the optimizer
-# reports a normal exit. Re-centre those typical values by exp(mean ETA), refit once from that
-# start and keep the better objective. Disable with PMX_PLATEAU_RECENTRE=false.
 PLATEAU_RECENTRE <- !grepl("^(false|0|no|off)$", tolower(Sys.getenv("PMX_PLATEAU_RECENTRE", "true")))
 PLATEAU_ETA_MEAN <- suppressWarnings(as.numeric(Sys.getenv("PMX_PLATEAU_ETA_MEAN", "0.25")))
 if (!is.finite(PLATEAU_ETA_MEAN)) PLATEAU_ETA_MEAN <- 0.25
@@ -337,49 +344,67 @@ plateau_theta_eta <- function(ctl) {
 }
 
 pmx_plateau_fit <- function(fit, tag, data) {
-  none <- list(fit = fit, refit = FALSE)
-  if (!PLATEAU_RECENTRE || is.null(fit) || !inherits(fit, "nlmixr2FitCore")) return(none)
-  if (is.null(fit$eta) || !length(fit$eta)) return(none)
+  none <- list(fit = fit, refit = FALSE, checked = FALSE)
+  if (!PLATEAU_RECENTRE || !inherits(fit, "nlmixr2FitCore") ||
+      isTRUE(attr(fit, "pmx_plateau_recovery_checked"))) return(none)
   eta_cols <- grep("^eta[0-9]+$", names(fit$eta), value = TRUE)
-  if (!length(eta_cols)) return(none)
   mu <- vapply(fit$eta[eta_cols], mean, numeric(1), na.rm = TRUE)
-  if (!any(abs(mu) > PLATEAU_ETA_MEAN)) return(none)
-  pairs <- tryCatch(plateau_theta_eta(MODEL$model_ctl), error = function(e) NULL)
-  if (is.null(pairs) || !nrow(pairs)) return(none)
-  fe <- fixef(fit); upd <- list(); shifted <- character(0)
+  if (!any(is.finite(mu) & abs(mu) > PLATEAU_ETA_MEAN)) return(none)
+  pairs <- plateau_theta_eta(MODEL$model_ctl)
+  if (!NROW(pairs)) return(none)
+  fe <- fixef(fit)
+  upd <- list()
+  shifted <- character(0)
+  fixed <- toupper(sub("^t[.]","",fit$iniDf$name[which(fit$iniDf$fix)],ignore.case=TRUE))
   for (i in seq_len(nrow(pairs))) {
-    n <- pairs$eta[i]
-    if (n > length(mu) || !is.finite(mu[n]) || abs(mu[n]) <= PLATEAU_ETA_MEAN) next
-    want <- c(paste0("t.", pairs$theta[i]), paste0("theta_", pairs$theta[i]), pairs$theta[i])
-    nm <- want[want %in% names(fe)]
-    if (!length(nm)) nm <- grep(paste0("^(t[.]|theta_)?", pairs$theta[i], "$"), names(fe), value = TRUE, ignore.case = TRUE)
+    if(toupper(pairs$theta[i]) %in% fixed) next
+    shift <- unname(mu[paste0("eta", pairs$eta[i])])
+    if (!is.finite(shift) || abs(shift) <= PLATEAU_ETA_MEAN) next
+    nm <- grep(paste0("^(t[.]|theta_)?", pairs$theta[i], "$"), names(fe),
+               value = TRUE, ignore.case = TRUE)
     if (!length(nm)) next
-    upd[[paste0("t.", pairs$theta[i])]] <- fe[[nm[1]]] * exp(mu[n])
-    shifted <- c(shifted, sprintf("%s=%.4f (mean eta %+.3f)", pairs$theta[i], upd[[length(upd)]], mu[n]))
+    value <- fe[[nm[1]]] * exp(shift)
+    if (!is.finite(value) || value <= 0) next
+    upd[[nm[1]]] <- value
+    shifted <- c(shifted, sprintf("%s=%.4f (mean ETA %+.3f)", pairs$theta[i], value, shift))
   }
   if (!length(upd)) return(none)
-  cat("FIT_PLATEAU_RECENTRE ", tag, ": population typical values stuck while EBEs absorb the offset (",
-      paste(shifted, collapse = ", "), "); refitting once from re-centred starts\n", sep = "")
-  ui2 <- tryCatch(do.call(nlmixr2est::ini, c(list(fit$ui), upd)), error = function(e) NULL)
-  if (is.null(ui2)) { cat("FIT_PLATEAU_SKIP ", tag, ": cannot re-centre the translated model\n", sep = ""); return(none) }
+  attr(fit, "pmx_plateau_recovery_checked") <- TRUE
+  none <- list(fit = fit, refit = FALSE, checked = TRUE)
+  cat("FIT_PLATEAU_RECENTRE ", tag, ": ", paste(shifted, collapse = ", "),
+      "; refitting once from the authored model with re-centred typical values\n", sep = "")
   got <- tryCatch({
     warn <- character(0)
-    r <- withCallingHandlers(MODEL$fit(ui2, pmx_endpoint_data(ui2, data), cov = FALSE),
+    ui <- MODEL$build(list())
+    ui <- do.call(nlmixr2est::ini, c(list(ui), upd))
+    r <- withCallingHandlers(MODEL$fit(ui, pmx_endpoint_data(ui, data), cov = FALSE),
       warning = function(w) { warn <<- c(warn, conditionMessage(w)); invokeRestart("muffleWarning") })
     list(fit = r, warnings = warn)
   }, error = function(e) list(fit = NULL, error = conditionMessage(e)))
-  if (is.null(got$fit) || !is.finite(got$fit$objf)) {
-    cat("FIT_PLATEAU_SKIP ", tag, ": re-centred refit failed (", got$error, "); keeping the original fit\n", sep = "")
+  if (is.null(got$fit)) {
+    cat("FIT_PLATEAU_SKIP ", tag, ": ", got$error, "\n", sep = "")
     return(none)
   }
-  if (!(got$fit$objf < fit$objf - 0.5)) {
-    cat(sprintf("FIT_PLATEAU_REJECTED %s: re-centred refit OBJF %.6f did not improve on %.6f; keeping the original fit\n",
-                tag, got$fit$objf, fit$objf))
+  quality <- pmx_fit_quality(got$fit, got$warnings)
+  if (!quality$ok) {
+    cat("FIT_PLATEAU_SKIP ", tag, ": ", paste(quality$problems, collapse = " | "), "\n", sep = "")
     return(none)
   }
-  cat(sprintf("FIT_PLATEAU_KEPT %s: OBJF %.6f -> %.6f with re-centred starts\n", tag, fit$objf, got$fit$objf))
-  attr(got$fit, "pmx_fit_warnings") <- got$warnings
-  list(fit = got$fit, refit = TRUE)
+  attr(got$fit, "pmx_fit_warnings") <- quality$warnings
+  bic <- tryCatch(vapply(list(fit, got$fit), pmx_screen_bic, numeric(1)),
+                  error = function(e) {
+                    cat("FIT_PLATEAU_SKIP ", tag, ": ", conditionMessage(e), "\n", sep = "")
+                    NULL
+                  })
+  if (is.null(bic)) return(none)
+  if (bic[2] >= bic[1] - 0.5) {
+    cat(sprintf("FIT_PLATEAU_REJECTED %s: re-centred BIC %.6f did not improve on %.6f\n",
+                tag, bic[2], bic[1]))
+    return(none)
+  }
+  cat(sprintf("FIT_PLATEAU_KEPT %s: BIC %.6f -> %.6f with re-centred starts\n", tag, bic[1], bic[2]))
+  attr(got$fit, "pmx_plateau_recovery_checked") <- TRUE
+  list(fit = got$fit, refit = TRUE, checked = TRUE)
 }
 
 brief_fit_failure <- function(message) {
@@ -455,7 +480,7 @@ screen_base_fit <- function() {
   f
 }
 
-fitm <- function(effects, tag, cov = FALSE) {
+fitm <- function(effects, tag, cov = FALSE, precision=FALSE) {
   if(is.null(FIT_TIMING_KEY)) {
     FIT_TIMING_KEY <<- fit_key(list(),FALSE)
     timing <- if(is.list(.st)) .st$fit_timing else NULL
@@ -475,7 +500,21 @@ fitm <- function(effects, tag, cov = FALSE) {
       cat(sprintf("SCM_TIMING_REUSED observed_max=%.0fs reserve=%.0fs; same fitted-work identity\n",OBS_FIT_S,fit_need()))
     }
   }
-  if(isTRUE(cov)) COV_METHOD <<- COV_PRIMARY
+  if(isTRUE(cov)) {
+    for(method in cov_methods()) {
+      COV_METHOD <<- method
+      existing_key <- fit_key(effects,TRUE)
+      if(fit_cached(existing_key)) {
+        existing <- readRDS(cache_file(existing_key))
+        if(cov_estimable(existing,method)) {
+          pmx_require_fit_quality(existing,paste("cached",tag))
+          cat("COV_FIT_CACHED ",tag," method=",method,"\n",sep="")
+          return(existing)
+        }
+      }
+    }
+    COV_METHOD <<- COV_PRIMARY
+  }
   key <- fit_key(effects, cov)
   # Starts are counted per fit key/method inside cov_ladder(), which may try the
   # primary method up to PMX_COV_TRIES times and then the fallback method, instead
@@ -489,10 +528,13 @@ fitm <- function(effects, tag, cov = FALSE) {
     cached <- readRDS(cache)
     pmx_require_fit_quality(cached,paste("cached",tag))
     if(!isTRUE(cov) && identical(tag,"base")) {
-      FIT_BASE_ID <<- sprintf("%.6f", cached$objf)
       repaired <- pmx_plateau_fit(cached, tag, D)
-      if (isTRUE(repaired$refit)) { cached <- repaired$fit; n_new_fits <<- n_new_fits + 1L
-        saveRDS(cached,cache); writeLines(key,keyfile) }
+      if (repaired$checked) {
+        cached <- repaired$fit
+        if (repaired$refit) n_new_fits <<- n_new_fits + 1L
+        saveRDS(cached,cache)
+      }
+      FIT_BASE_ID <<- sprintf("%.6f", cached$objf)
     }
     return(cached)
   }
@@ -529,7 +571,7 @@ fitm <- function(effects, tag, cov = FALSE) {
     cat("FIT_FAILED_CACHED ", tag, ": ", previous$reason, "\n", sep = "")
     return(NULL)
   }
-  if(is.null(receipt)) budget_guard(tag, cov)
+  if(is.null(receipt)) budget_guard(tag,cov,precision)
   t0 <- Sys.time()
   diagnostic <- NULL
   f <- if(!is.null(receipt)) {diagnostic <- receipt$diagnostic; FIT_WARNINGS[[tag]] <<- receipt$warnings; receipt$fit} else tryCatch(withCallingHandlers({
@@ -629,7 +671,8 @@ fitm <- function(effects, tag, cov = FALSE) {
   }
   if (!isTRUE(cov) && identical(tag, "base")) {
     repaired <- pmx_plateau_fit(f, tag, D)
-    if (isTRUE(repaired$refit)) { f <- repaired$fit; n_new_fits <<- n_new_fits + 1L }
+    f <- repaired$fit
+    if (repaired$refit) n_new_fits <<- n_new_fits + 1L
     FIT_BASE_ID <<- sprintf("%.6f", f$objf)
   }
   saveRDS(f, cache); writeLines(key,keyfile)
@@ -750,210 +793,6 @@ CAND <- MODEL$candidates(REF,.cand_from_file)
 if (!length(CAND))
   cat("SCM_NO_TESTABLE_PAIRS: consult table/_covariate_scope.csv and _scm_candidate_plan.csv; no tested effect is not evidence of no effect\n")
 
-CRIT <- Sys.getenv("SCM_CRITERION", "bic")
-P_FWD <- as.numeric(Sys.getenv("SCM_P_FWD", "0.05"))
-P_BCK <- as.numeric(Sys.getenv("SCM_P_BCK", "0.01"))
-if (!CRIT %in% c("bic", "chisq")) stop("SCM_CRITERION must be 'bic' or 'chisq'")
-if(any(!is.finite(c(P_FWD,P_BCK))) || any(c(P_FWD,P_BCK)<=0 | c(P_FWD,P_BCK)>=1)) stop("SCM p thresholds must be between 0 and 1")
-df_of <- function(eff) sum(vapply(unlist(eff,recursive=FALSE),function(e) as.integer(is.null(e$exp)),0L))
-if(CRIT=="chisq" && any(vapply(CAND,function(cd) any(vapply(unlist(cd$eff,recursive=FALSE),function(e) !is.null(e$exp),TRUE)),TRUE))) stop("Fixed-power alternatives require BIC or a prespecified base model, not a nested chi-square test")
-score <- function(f, cur, df, alpha, backward=FALSE) {
-  if (CRIT == "bic") pmx_screen_bic(f) - pmx_screen_bic(cur)
-  else f$objf - cur$objf + (if(backward) -qchisq(1-alpha,df) else qchisq(1-alpha,df))     # < 0 -> passes the test
-}
-cat(sprintf("=== CRITERION: %s%s ===\n", CRIT,
-            if (CRIT == "chisq") sprintf(" (forward p < %g, backward p < %g)", P_FWD, P_BCK) else ""))
-
-SEARCH_RESULT <- paste0(FAM_ARG,"_scm_search_result.rds")
-SEARCH_SIGNATURE <- rlang::hash(list(base=fit_key(list(),FALSE),candidates=CAND,
-  criterion=c(CRIT,P_FWD,P_BCK),covariates=if(file.exists(pmx_resolve("covariates.csv"))) unname(tools::md5sum(pmx_resolve("covariates.csv"))) else NULL))
-if(PHASE=="covariance" && !file.exists(SEARCH_RESULT)) stop("SCM_SEARCH_REQUIRED; complete s1 before covariance")
-if(PHASE=="search") {
-cat("=== BASE ===\n"); base <- fitm(list(), "base")
-if (is.null(base)) stop("the base model could not be fitted - see the FAILED line above")
-cat("base OFV", format(base$objf, digits = 10), " BIC", format(pmx_screen_bic(base), digits = 10), "\n\n")
-if (length(CAND)) cat("=== FORWARD: every remaining candidate is added to the CURRENT model ===\n")
-added <- list(); chosen <- character(0); step_of <- list()
-log_rows <- list()     # every fit the search makes, for the run record
-log_fit <- function(st, lab, f, decision, eff = NULL, reason = "") {
-  log_rows[[length(log_rows) + 1]] <<-
-    list(st = st, lab = lab, f = f, decision = if (is.null(f)) "failed" else decision,
-         eff = eff, reason = reason)
-}
-while (length(CAND)) {   # no candidates means the base model is final; nothing to search
-  st <- length(chosen) + 1                     # forward step number
-  stag <- paste0("st", st)                     # cache state of the current model
-  cur <- if (length(chosen)) fitm(added, paste0("cur_", stag)) else base
-  best_sc <- 0; best_eff <- NULL; best_lab <- NA   # < 0 means "improves on the current model"
-  cat(sprintf("--- forward step %d (current model: %s) ---\n", st,
-              if (length(chosen)) paste(chosen, collapse = "; ") else "base"))
-  warm_from(cur, paste0("cur_", stag))
-  scm_prefetch(lapply(Filter(function(cd)!cd$lab %in% chosen,CAND),function(cd)
-    list(effects=scm_add(added,cd$eff),tag=tagof(cd$lab,stag))))
-  for (cd in CAND) {
-    if (cd$lab %in% chosen) next
-    cand <- scm_add(added,cd$eff)
-    fit_tag <- tagof(cd$lab, stag)
-    f <- fitm(cand, fit_tag)
-    log_fit(st, cd$lab, f, "candidate", cd$eff,
-            if (is.null(f)) fit_failures[[fit_tag]] else "")
-    if (is.null(f)) next
-    sc <- score(f, cur, df_of(cd$eff), P_FWD)
-    cat(sprintf("    %-46s dBIC = %+.2f (dOFV %+.2f, cutoff %+.2f, df %d)%s\n", cd$lab,
-                pmx_screen_bic(f) - pmx_screen_bic(cur), f$objf - cur$objf,
-                if (CRIT == "chisq") -qchisq(1 - P_FWD, df_of(cd$eff)) else 0,
-                df_of(cd$eff), if (sc < 0) "  <- passes" else ""))
-    if (sc < best_sc) { best_sc <- sc; best_eff <- cd$eff; best_lab <- cd$lab }
-  }
-  if (is.null(best_eff)) {
-    cat(sprintf("forward step %d: no candidate passes the %s test - stop\n\n", st, CRIT))
-    break
-  }
-  for (p in names(best_eff)) added[[p]] <- c(added[[p]], best_eff[[p]])
-  chosen <- c(chosen, best_lab)
-  step_of[[best_lab]] <- st
-  st_chosen <- chosen; st_added <- added; st_phase <- paste0("forward_", st)
-  for (k in seq_along(log_rows))
-    if (identical(log_rows[[k]]$lab, best_lab) && identical(log_rows[[k]]$st, st))
-      log_rows[[k]]$decision <- "kept"
-  cat(sprintf("forward step %d: KEEP %s\n\n", st, best_lab))
-}
-
-if (length(chosen)) {
-  cat("=== BACKWARD ===\n")
-  repeat {
-    cur <- fitm(added, paste0("bcur", length(chosen)))   # current (post-forward) model
-    worst <- NULL; worst_sc <- 0; worst_lab <- NA   # removal must WORSEN nothing
-    warm_from(cur, paste0("bcur", length(chosen)))
-    scm_prefetch(lapply(Filter(function(cd)cd$lab %in% chosen,CAND),function(cd)
-      list(effects=scm_remove(added,cd$eff),
-           tag=paste0("drop_",gsub("[^A-Za-z0-9]","",cd$lab),"__b",length(chosen)))))
-    for (cd in CAND) {
-      if (!(cd$lab %in% chosen)) next
-      red <- scm_remove(added,cd$eff)
-      fit_tag <- paste0("drop_", gsub("[^A-Za-z0-9]", "", cd$lab), "__b", length(chosen))
-      f <- fitm(red, fit_tag)
-      log_fit("backward", paste0("remove ", cd$lab), f, "candidate",
-              reason = if (is.null(f)) fit_failures[[fit_tag]] else "")
-      if (is.null(f)) next
-      sc <- score(f, cur, df_of(cd$eff), P_BCK,backward=TRUE)
-      cat(sprintf("    remove %-44s dBIC = %+.2f (dOFV %+.2f, df %d)%s\n", cd$lab,
-                  pmx_screen_bic(f) - pmx_screen_bic(cur), f$objf - cur$objf, df_of(cd$eff),
-                  if (sc < 0) "  <- removal passes" else ""))
-      if (sc < worst_sc) { worst_sc <- sc; worst <- red; worst_lab <- cd$lab }
-    }
-    if (is.null(worst)) { cat(sprintf("backward: no removal passes the %s test - stop\n\n", CRIT)); break }
-    added <- worst; chosen <- setdiff(chosen, worst_lab)
-    st_chosen <- chosen; st_added <- added; st_phase <- paste0("backward_", length(chosen))
-    cat(sprintf("backward: DROP %s\n\n", worst_lab))
-  }
-}
-
-# The search is over: record that, so a resumed job knows the remaining work is the cov fits only.
-st_phase <- "search_done"
-pmx_scm_save_state(list(phase = st_phase, chosen = st_chosen, added = st_added, new_fits = n_new_fits,
-             budget = JOB_BUDGET, elapsed = elapsed(), time = Sys.time(),
-               fit_timing=list(key=FIT_TIMING_KEY,host=pmx_cpu_timing_host(),seconds=OBS_FIT_S,core_seconds=OBS_FIT_WORK,thread_seconds=OBS_FIT_TIMES)), STATE_FILE)
-cat(sprintf("SCM_SEARCH_DONE chosen=%s fits_this_job=%d elapsed=%.0fs budget=%.0fs\n",
-            if (length(chosen)) paste(chosen, collapse = "; ") else "none", n_new_fits,
-            elapsed(), JOB_BUDGET))
-
-final <- if(length(chosen)) fitm(added,paste0("selected__",length(chosen))) else base
-if(is.null(final)) stop("Selected model has no completed search fit")
-cat("=== FINAL MODEL ===\n")
-failed_candidates <- unique(vapply(Filter(function(x) is.null(x$f),log_rows),function(x) x$lab,""))
-assessment <- list(state=if(length(failed_candidates)) "partial" else "complete",
-  failed_candidates=failed_candidates,
-  optimization=list(base=pmx_fit_quality(base),final=pmx_fit_quality(final),
-    candidates=setNames(lapply(log_rows,function(r) if(is.null(r$f)) list(state="failed",reason=r$reason) else pmx_fit_quality(r$f)),
-      vapply(log_rows,function(r) paste(r$st,r$lab,sep=":"),""))))
-cat("retained:", if (length(chosen)) paste(chosen, collapse = "; ") else "none", "\n")
-if(length(failed_candidates)) cat("SCM_ASSESSMENT_PARTIAL failed_candidates=",length(failed_candidates),
-  "; not retained is not evidence against covariates that could not be evaluated\n",sep="")
-cat("OFV", format(final$objf, digits = 10), " BIC", format(pmx_screen_bic(final), digits = 10), "\n")
-
-ofv0 <- base$objf; bic0 <- pmx_screen_bic(base)
-row <- function(tag, label, f, decision, eff = NULL, reason = "") {
-  if (is.null(f)) return(data.frame(
-    Step = tag, Model = label, OFV = NA_real_, `dOFV vs base` = NA_real_,
-    BIC = NA_real_, `dBIC vs base` = NA_real_, Estimate = "", Decision = "Fit failed",
-    `Failure reason` = if (is.null(reason) || !nzchar(reason)) "Model fitting failed" else reason,
-    check.names = FALSE, stringsAsFactors = FALSE))
-  th <- grep("^theta_", names(fixef(f)), value = TRUE)
-  est <- if (length(th)) paste(sprintf("%s=%.4f", th, fixef(f)[th]), collapse = "; ") else {
-    fx <- if (length(eff)) unlist(lapply(names(eff), function(p) vapply(eff[[p]], function(e)
-      if (!is.null(e$exp)) sprintf("%s=%g (fixed)", e$cov, e$exp) else NA_character_,
-      character(1)))) else character(0)
-    fx <- fx[!is.na(fx)]
-    if (length(fx)) paste(fx, collapse = "; ") else "-"
-  }
-  data.frame(Step = tag, Model = label, OFV = round(f$objf, 2),
-             `dOFV vs base` = round(f$objf - ofv0, 2), BIC = round(pmx_screen_bic(f), 2),
-             `dBIC vs base` = round(pmx_screen_bic(f) - bic0, 2), Estimate = est,
-             Decision = decision, `Failure reason` = "", check.names = FALSE, stringsAsFactors = FALSE)
-}
-rows <- list(row("0", "base model (no covariate)", base, "reference"))
-for (r in log_rows) {
-  dec <- if (identical(r$decision, "kept")) paste0("kept at step ", r$st) else "not retained"
-  rows[[length(rows) + 1]] <- row(as.character(r$st), .short_lab(r$lab), r$f, dec,
-                                  eff = r$eff, reason = r$reason)
-}
-rows[[length(rows) + 1]] <- row("final",
-  paste0("final model", if (length(chosen))
-         paste0(": ", paste(.short_lab(chosen), collapse = " + ")) else ""),
-  final, "final model")
-rec <- do.call(rbind, rows); rownames(rec) <- NULL
-rec <- rec[, c("Step", "Model", "BIC", "Estimate", "Decision", "Failure reason")]
-dir.create("table", showWarnings = FALSE)
-write.csv(rec, file.path("table", "_scm_runrecord.csv"), row.names = FALSE, na = "")
-kept_bic <- function(l) {
-  k <- Filter(function(r) identical(r$lab, l) && identical(r$decision, "kept"), log_rows)
-  if (length(k)) round(pmx_screen_bic(k[[1]]$f), 2) else NA_real_
-}
-short <- data.frame(
-  Step = c("0", as.character(seq_along(chosen)), "final"),
-  Model = c("base model (no covariate)", .short_lab(chosen),
-            paste0("final model: base",
-                   if (length(chosen)) paste0(" + ", paste(.short_lab(chosen), collapse = " + ")) else "")),
-  BIC = c(round(pmx_screen_bic(base), 2), vapply(chosen, kept_bic, 0), round(pmx_screen_bic(final), 2)),
-  Decision = c("reference", rep("retained", length(chosen)), "final model"),
-  check.names = FALSE, stringsAsFactors = FALSE)
-write.csv(short, file.path("table", "_scm_summary.csv"), row.names = FALSE)
-ctl_final <- MODEL$ctl_out(final, chosen, REF, added=added)
-ctl_initial <- pmx_clean_ctl(nonmem_add_cov(pmx_expand_records(readLines(MODEL$model_ctl,warn=FALSE)),added)$lines)
-# A non-numeric data column cannot be an estimated field: publish it as NAME=DROP.
-ctl_initial <- pmx_input_drop_ctl(ctl_initial, MODEL$data_csv, "final_model.ctl", data_ctl = MODEL$model_ctl)
-ctl_final <- pmx_input_drop_ctl(ctl_final, MODEL$data_csv, "final_fitted.ctl", data_ctl = MODEL$model_ctl)
-root <- Sys.getenv("PMX_ROOT", "")
-writeLines(ctl_initial,file.path(if(nzchar(root)) root else ".","final_model.ctl"))
-saveRDS(list(signature=SEARCH_SIGNATURE,base_key=fit_key(list(),FALSE),
-             final_key=fit_key(added,FALSE),chosen=chosen,added=added,rec=rec,assessment=assessment,ctl=ctl_final,initial_ctl=ctl_initial),SEARCH_RESULT)
-cat("SCM_ESTIMATES_COMPLETE uncertainty=PENDING checkpoint=",SEARCH_RESULT,
-    "\nSCM_NEXT_STAGE s1c covariance; do not rerun the search\n",sep="")
-quit(save="no",status=0)
-}
-selection <- readRDS(SEARCH_RESULT)
-if(!identical(selection$signature,SEARCH_SIGNATURE)) stop("SCM_SEARCH_STALE; covariance must use a current search checkpoint")
-chosen <- selection$chosen; added <- selection$added; rec <- selection$rec; ctl_final <- selection$ctl
-ctl_initial <- selection$initial_ctl %||% selection$ctl
-# Keep a resumed stage on the same published streams: a checkpoint written before the
-# =DROP rule (or by an older toolkit) is normalised here, and final_model.ctl follows it.
-ctl_initial <- pmx_input_drop_ctl(ctl_initial, MODEL$data_csv, "final_model.ctl", data_ctl = MODEL$model_ctl)
-ctl_final <- pmx_input_drop_ctl(ctl_final, MODEL$data_csv, "final_fitted.ctl", data_ctl = MODEL$model_ctl)
-ctl_root <- Sys.getenv("PMX_ROOT", "")
-ctl_path <- file.path(if(nzchar(ctl_root)) ctl_root else ".", "final_model.ctl")
-if(!file.exists(ctl_path) || !identical(readLines(ctl_path,warn=FALSE),ctl_initial)) writeLines(ctl_initial,ctl_path)
-# Covariance phase skips the search block (line 772) so fitm() is never called for the base,
-# leaving FIT_BASE_ID at its initial NULL. Restore it from the cached base fit exactly as
-# fitm() does at line 493 so fit_key(added,FALSE) reproduces the search-time hash.
-if(PHASE == "covariance") FIT_BASE_ID <<- sprintf("%.6f", readRDS(cache_file(selection$base_key))$objf)
-if(!identical(selection$base_key,fit_key(list(),FALSE)) || !identical(selection$final_key,fit_key(added,FALSE)) ||
-   !fit_cached(selection$base_key) || !fit_cached(selection$final_key)) stop("SCM_SEARCH_CACHE_MISSING_OR_STALE; no covariance refit fallback")
-base <- readRDS(cache_file(selection$base_key)); final <- readRDS(cache_file(selection$final_key))
-pmx_require_fit_quality(base,"base before covariance")
-pmx_require_fit_quality(final,"final before covariance")
-st_chosen <- chosen; st_added <- added; st_phase <- "covariance"
-cat("SCM_SEARCH_REUSED checkpoint=",SEARCH_RESULT,"; no search fits submitted\n",sep="")
 # Covariance uses the completed fit, with starts bounded per model/key/method.
 COV_TRIES <- suppressWarnings(as.integer(Sys.getenv("PMX_COV_TRIES","2")))
 if(is.na(COV_TRIES) || COV_TRIES<1L) COV_TRIES <- 2L
@@ -1085,21 +924,251 @@ cov_unestimable_disclosure <- function(tag,diag) {
     "and are left blank. Point estimates, the objective function and the model fit are unaffected, but the ",
     "precision of the estimates cannot be quantified from this run.")
 }
+SCM_MAX_RSE <- pmx_covariate_rse_limit(get0("SCM_MAX_RSE",cfg,inherits=FALSE,ifnotfound=100))
+
+scm_coefficient_rse <- function(fit,terms) {
+  rse <- setNames(rep(NA_real_,length(terms)),terms)
+  if(is.null(fit) || !is.matrix(fit$cov) || !nrow(fit$cov)) return(rse)
+  beta <- fixef(fit)
+  names(beta) <- tolower(names(beta))
+  variance <- setNames(diag(fit$cov),tolower(rownames(fit$cov)))
+  key <- tolower(terms)
+  beta <- unname(beta[key]); variance <- unname(variance[key])
+  se <- sqrt(ifelse(is.finite(variance) & variance>0,variance,NA_real_))
+  setNames(pmx_coefficient_rse(beta,se),terms)
+}
+
+scm_effect_terms <- function(effects) {
+  unlist(lapply(names(effects),function(p)
+    vapply(Filter(function(e) is.null(e$exp),effects[[p]]),function(e) scm_effect_name(p,e),"")),
+    use.names=FALSE)
+}
+
+scm_candidate_precision <- function(fit,effects,tag) {
+  terms <- scm_effect_terms(effects)
+  if(!length(terms)) return(list(decision="",reason=""))
+  key <- rlang::hash(list(version=2L,fit=fit_key(effects,FALSE),limit=SCM_MAX_RSE,
+    covariance=c(COV_PRIMARY,COV_FALLBACK,COV_TRIES,COV_FALLBACK_TRIES)))
+  path <- file.path("_scm_sel_cache",paste0(key,".precision.rds"))
+  if(file.exists(path)) return(readRDS(path))
+  rse <- scm_coefficient_rse(fit,terms)
+  if(any(!is.finite(rse)))
+    rse <- scm_coefficient_rse(fitm(effects,paste0("precision_",tag),cov=TRUE,precision=TRUE),terms)
+  decision <- pmx_rse_issue(rse,SCM_MAX_RSE)
+  detail <- ifelse(is.finite(rse),sprintf("%.2f%%",rse),"unavailable")
+  reason <- if(nzchar(decision)) paste(paste(terms,detail),collapse=" | ") else ""
+  out <- list(decision=decision,reason=reason)
+  pending <- tempfile(tmpdir=dirname(path))
+  saveRDS(out,pending)
+  if(!file.rename(pending,path)) stop("Could not save candidate precision")
+  out
+}
+
+CRIT <- Sys.getenv("SCM_CRITERION", "bic")
+P_FWD <- as.numeric(Sys.getenv("SCM_P_FWD", "0.05"))
+P_BCK <- as.numeric(Sys.getenv("SCM_P_BCK", "0.01"))
+if (!CRIT %in% c("bic", "chisq")) stop("SCM_CRITERION must be 'bic' or 'chisq'")
+if(any(!is.finite(c(P_FWD,P_BCK))) || any(c(P_FWD,P_BCK)<=0 | c(P_FWD,P_BCK)>=1)) stop("SCM p thresholds must be between 0 and 1")
+df_of <- function(eff) sum(vapply(unlist(eff,recursive=FALSE),function(e) as.integer(is.null(e$exp)),0L))
+if(CRIT=="chisq" && any(vapply(CAND,function(cd) any(vapply(unlist(cd$eff,recursive=FALSE),function(e) !is.null(e$exp),TRUE)),TRUE))) stop("Fixed-power alternatives require BIC or a prespecified base model, not a nested chi-square test")
+score <- function(f, cur, df, alpha, backward=FALSE) {
+  if (CRIT == "bic") pmx_screen_bic(f) - pmx_screen_bic(cur)
+  else f$objf - cur$objf + (if(backward) -qchisq(1-alpha,df) else qchisq(1-alpha,df))     # < 0 -> passes the test
+}
+cat(sprintf("=== CRITERION: %s%s ===\n", CRIT,
+            if (CRIT == "chisq") sprintf(" (forward p < %g, backward p < %g)", P_FWD, P_BCK) else ""))
+
+SEARCH_RESULT <- paste0(FAM_ARG,"_scm_search_result.rds")
+SEARCH_SIGNATURE <- rlang::hash(list(base=fit_key(list(),FALSE),candidates=CAND,
+  criterion=c(CRIT,P_FWD,P_BCK),max_rse=SCM_MAX_RSE,precision="ranked_candidate",covariates=if(file.exists(pmx_resolve("covariates.csv"))) unname(tools::md5sum(pmx_resolve("covariates.csv"))) else NULL))
+if(PHASE=="covariance" && !file.exists(SEARCH_RESULT)) stop("SCM_SEARCH_REQUIRED; complete s1 before covariance")
+if(PHASE=="search") {
+cat("=== BASE ===\n"); base <- fitm(list(), "base")
+if (is.null(base)) stop("the base model could not be fitted - see the FAILED line above")
+cat("base OFV", format(base$objf, digits = 10), " BIC", format(pmx_screen_bic(base), digits = 10), "\n\n")
+if (length(CAND)) {
+  cat("=== FORWARD: every remaining candidate is added to the CURRENT model ===\n")
+  cat(sprintf("SCM_COEFFICIENT_PRECISION: the comparison criterion and RSE <= %g%% are required to retain estimated covariate coefficients\n",SCM_MAX_RSE))
+}
+added <- list(); chosen <- character(0); step_of <- list()
+log_rows <- list()     # every fit the search makes, for the run record
+log_fit <- function(st, lab, f, decision, eff = NULL, reason = "") {
+  log_rows[[length(log_rows) + 1]] <<-
+    list(st = st, lab = lab, f = f, decision = if (is.null(f)) "failed" else decision,
+         eff = eff, reason = reason)
+}
+pick_precise <- function(passing) {
+  for(i in order(vapply(passing,function(x) x$score,0))) {
+    candidate <- passing[[i]]
+    precision <- scm_candidate_precision(log_rows[[candidate$row]]$f,candidate$effects,candidate$tag)
+    if(!nzchar(precision$decision)) return(candidate)
+    log_rows[[candidate$row]]$decision <<- precision$decision
+    log_rows[[candidate$row]]$reason <<- precision$reason
+    cat("SCM_PRECISION_EXCLUDED ",candidate$label,": ",precision$decision," (",precision$reason,")\n",sep="")
+  }
+  NULL
+}
+while (length(CAND)) {   # no candidates means the base model is final; nothing to search
+  st <- length(chosen) + 1                     # forward step number
+  stag <- paste0("st", st)                     # cache state of the current model
+  cur <- if (length(chosen)) fitm(added, paste0("cur_", stag)) else base
+  passing <- list()
+  cat(sprintf("--- forward step %d (current model: %s) ---\n", st,
+              if (length(chosen)) paste(chosen, collapse = "; ") else "base"))
+  warm_from(cur, paste0("cur_", stag))
+  scm_prefetch(lapply(Filter(function(cd)!cd$lab %in% chosen,CAND),function(cd)
+    list(effects=scm_add(added,cd$eff),tag=tagof(cd$lab,stag))))
+  for (cd in CAND) {
+    if (cd$lab %in% chosen) next
+    cand <- scm_add(added,cd$eff)
+    fit_tag <- tagof(cd$lab, stag)
+    f <- fitm(cand, fit_tag)
+    log_fit(st, cd$lab, f, "candidate", cd$eff,
+            if (is.null(f)) fit_failures[[fit_tag]] else "")
+    if (is.null(f)) next
+    sc <- score(f, cur, df_of(cd$eff), P_FWD)
+    cat(sprintf("    %-46s dBIC = %+.2f (dOFV %+.2f, cutoff %+.2f, df %d)%s\n", cd$lab,
+                pmx_screen_bic(f) - pmx_screen_bic(cur), f$objf - cur$objf,
+                if (CRIT == "chisq") -qchisq(1 - P_FWD, df_of(cd$eff)) else 0,
+                df_of(cd$eff), if (sc < 0) "  <- passes" else ""))
+    if(sc<0) passing[[length(passing)+1L]] <- list(score=sc,effects=cand,tag=fit_tag,
+      label=cd$lab,row=length(log_rows))
+  }
+  best <- pick_precise(passing)
+  if(is.null(best)) {
+    cat(sprintf("forward step %d: no candidate passes the %s and precision criteria\n\n",st,CRIT))
+    break
+  }
+  added <- best$effects
+  chosen <- c(chosen,best$label)
+  step_of[[best$label]] <- st
+  st_chosen <- chosen; st_added <- added; st_phase <- paste0("forward_", st)
+  log_rows[[best$row]]$decision <- "kept"
+  cat(sprintf("forward step %d: KEEP %s\n\n",st,best$label))
+}
+
+if (length(chosen)) {
+  cat("=== BACKWARD ===\n")
+  repeat {
+    cur <- fitm(added, paste0("bcur", length(chosen)))   # current (post-forward) model
+    passing <- list()
+    warm_from(cur, paste0("bcur", length(chosen)))
+    scm_prefetch(lapply(Filter(function(cd)cd$lab %in% chosen,CAND),function(cd)
+      list(effects=scm_remove(added,cd$eff),
+           tag=paste0("drop_",gsub("[^A-Za-z0-9]","",cd$lab),"__b",length(chosen)))))
+    for (cd in CAND) {
+      if (!(cd$lab %in% chosen)) next
+      red <- scm_remove(added,cd$eff)
+      fit_tag <- paste0("drop_", gsub("[^A-Za-z0-9]", "", cd$lab), "__b", length(chosen))
+      f <- fitm(red, fit_tag)
+      log_fit("backward", paste0("remove ", cd$lab), f, "candidate",
+              reason = if (is.null(f)) fit_failures[[fit_tag]] else "")
+      if (is.null(f)) next
+      sc <- score(f, cur, df_of(cd$eff), P_BCK,backward=TRUE)
+      cat(sprintf("    remove %-44s dBIC = %+.2f (dOFV %+.2f, df %d)%s\n", cd$lab,
+                  pmx_screen_bic(f) - pmx_screen_bic(cur), f$objf - cur$objf, df_of(cd$eff),
+                  if (sc < 0) "  <- removal passes" else ""))
+      if(sc<0) passing[[length(passing)+1L]] <- list(score=sc,effects=red,tag=fit_tag,
+        label=cd$lab,row=length(log_rows))
+    }
+    removal <- pick_precise(passing)
+    if(is.null(removal)) { cat(sprintf("backward: no removal passes the %s and precision criteria\n\n", CRIT)); break }
+    added <- removal$effects; chosen <- setdiff(chosen,removal$label)
+    log_rows[[removal$row]]$decision <- "Removed"
+    st_chosen <- chosen; st_added <- added; st_phase <- paste0("backward_", length(chosen))
+    cat(sprintf("backward: DROP %s\n\n",removal$label))
+  }
+}
+
+# The search is over: record that, so a resumed job knows the remaining work is the cov fits only.
+st_phase <- "search_done"
+pmx_scm_save_state(list(phase = st_phase, chosen = st_chosen, added = st_added, new_fits = n_new_fits,
+             budget = JOB_BUDGET, elapsed = elapsed(), time = Sys.time(),
+               fit_timing=list(key=FIT_TIMING_KEY,host=pmx_cpu_timing_host(),seconds=OBS_FIT_S,core_seconds=OBS_FIT_WORK,thread_seconds=OBS_FIT_TIMES)), STATE_FILE)
+cat(sprintf("SCM_SEARCH_DONE chosen=%s fits_this_job=%d elapsed=%.0fs budget=%.0fs\n",
+            if (length(chosen)) paste(chosen, collapse = "; ") else "none", n_new_fits,
+            elapsed(), JOB_BUDGET))
+
+final <- if(length(chosen)) fitm(added,paste0("selected__",length(chosen))) else base
+if(is.null(final)) stop("Selected model has no completed search fit")
+cat("=== FINAL MODEL ===\n")
+failed_candidates <- unique(vapply(Filter(function(x) is.null(x$f),log_rows),function(x) x$lab,""))
+assessment <- list(state=if(length(failed_candidates)) "partial" else "complete",
+  failed_candidates=failed_candidates,
+  optimization=list(pk=sequential$quality,base=pmx_fit_quality(base),final=pmx_fit_quality(final),
+    candidates=setNames(lapply(log_rows,function(r) if(is.null(r$f)) list(state="failed",reason=r$reason) else pmx_fit_quality(r$f)),
+      vapply(log_rows,function(r) paste(r$st,r$lab,sep=":"),""))))
+cat("retained:", if (length(chosen)) paste(chosen, collapse = "; ") else "none", "\n")
+if(length(failed_candidates)) cat("SCM_ASSESSMENT_PARTIAL failed_candidates=",length(failed_candidates),
+  "; not retained is not evidence against covariates that could not be evaluated\n",sep="")
+cat("OFV", format(final$objf, digits = 10), " BIC", format(pmx_screen_bic(final), digits = 10), "\n")
+
+ofv0 <- base$objf; bic0 <- pmx_screen_bic(base)
+row <- function(tag, label, f, decision, eff = NULL, reason = "") {
+  if (is.null(f)) return(data.frame(
+    Step = tag, Model = label, OFV = NA_real_, `dOFV vs base` = NA_real_,
+    BIC = NA_real_, `dBIC vs base` = NA_real_, Estimate = "", Decision = "Fit failed",
+    `Failure reason` = if (is.null(reason) || !nzchar(reason)) "Model fitting failed" else reason,
+    check.names = FALSE, stringsAsFactors = FALSE))
+  th <- grep("^theta_", names(fixef(f)), value = TRUE)
+  est <- if (length(th)) paste(sprintf("%s=%.4f", th, fixef(f)[th]), collapse = "; ") else {
+    fx <- if (length(eff)) unlist(lapply(names(eff), function(p) vapply(eff[[p]], function(e)
+      if (!is.null(e$exp)) sprintf("%s=%g (fixed)", e$cov, e$exp) else NA_character_,
+      character(1)))) else character(0)
+    fx <- fx[!is.na(fx)]
+    if (length(fx)) paste(fx, collapse = "; ") else "-"
+  }
+  data.frame(Step = tag, Model = label, OFV = round(f$objf, 2),
+             `dOFV vs base` = round(f$objf - ofv0, 2), BIC = round(pmx_screen_bic(f), 2),
+             `dBIC vs base` = round(pmx_screen_bic(f) - bic0, 2), Estimate = est,
+             Decision = decision, `Failure reason` = if(is.null(reason)) "" else reason,
+             check.names = FALSE, stringsAsFactors = FALSE)
+}
+rows <- list(row("0", "base model (no covariate)", base, "reference"))
+for (r in log_rows) {
+  dec <- if(identical(r$decision,"kept")) paste0("kept at step ",r$st) else
+    if(r$decision %in% c("RSE above limit","RSE unavailable","Removed")) r$decision else "not retained"
+  rows[[length(rows) + 1]] <- row(as.character(r$st), .short_lab(r$lab), r$f, dec,
+                                  eff = r$eff, reason = r$reason)
+}
+rows[[length(rows) + 1]] <- row("final",
+  paste0("final model", if (length(chosen))
+         paste0(": ", paste(.short_lab(chosen), collapse = " + ")) else ""),
+  final, "final model")
+rec <- do.call(rbind, rows); rownames(rec) <- NULL
+rec <- rec[, c("Step", "Model", "BIC", "Estimate", "Decision", "Failure reason")]
+kept_rows <- setNames(vapply(chosen,function(label)
+  1L+which(vapply(log_rows,function(r) identical(r$lab,label) && identical(r$decision,"kept"),TRUE))[1L],0L),chosen)
+saveRDS(list(signature=SEARCH_SIGNATURE,base_key=fit_key(list(),FALSE),final_key=fit_key(added,FALSE),
+  chosen=chosen,added=added,rec=rec,kept_rows=kept_rows,rse_limit=SCM_MAX_RSE,assessment=assessment),SEARCH_RESULT)
+cat("SCM_ESTIMATES_COMPLETE uncertainty=PENDING checkpoint=",SEARCH_RESULT,
+    "\nSCM_NEXT_STAGE s1c covariance; do not rerun the search\n",sep="")
+quit(save="no",status=0)
+}
+selection <- readRDS(SEARCH_RESULT)
+if(!identical(selection$signature,SEARCH_SIGNATURE)) stop("SCM_SEARCH_STALE; covariance must use a current search checkpoint")
+chosen <- selection$chosen; added <- selection$added; rec <- selection$rec
+# Covariance phase skips the search block (line 772) so fitm() is never called for the base,
+# leaving FIT_BASE_ID at its initial NULL. Restore it from the cached base fit exactly as
+# fitm() does at line 493 so fit_key(added,FALSE) reproduces the search-time hash.
+if(PHASE == "covariance") FIT_BASE_ID <<- sprintf("%.6f", readRDS(cache_file(selection$base_key))$objf)
+if(!identical(selection$base_key,fit_key(list(),FALSE)) || !identical(selection$final_key,fit_key(added,FALSE)) ||
+   !fit_cached(selection$base_key) || !fit_cached(selection$final_key)) stop("SCM_SEARCH_CACHE_MISSING_OR_STALE; no covariance refit fallback")
+base <- readRDS(cache_file(selection$base_key)); final <- readRDS(cache_file(selection$final_key))
+pmx_require_fit_quality(base,"base before covariance")
+pmx_require_fit_quality(final,"final before covariance")
+st_chosen <- chosen; st_added <- added; st_phase <- "covariance"
+cat("SCM_SEARCH_REUSED checkpoint=",SEARCH_RESULT,"; no search fits submitted\n",sep="")
 cat("=== POST-FIT COVARIANCE ===\n")
-final <- if (length(chosen)) {
-  f <- fitm(added, paste0("final__", length(chosen)), cov = TRUE)
-  if (is.null(f)) stop("Final covariance failed; retain completed search fits; no frozen report fit")
-  f
-} else base
-if(!length(chosen)) final <- fitm(list(),"final_base",cov=TRUE)
-if(is.null(final)) stop("Final covariance failed; retain the search checkpoint; no frozen report fit")
 final_tag <- if(length(chosen)) paste0("final__",length(chosen)) else "final_base"
+final <- fitm(added,final_tag,cov=TRUE)
+if(is.null(final)) stop("Final covariance failed; retain completed search fits")
 cov_notes <- COV_UNESTIMABLE[[final_tag]]
 cov_state <- if(!is.null(cov_notes)) "unestimable" else "complete"
 cov_label <- function(f,tag) {
   if(!is.null(COV_UNESTIMABLE[[tag]])) "unestimable" else as.character(f$covMethod)
 }
-base_setting <- tolower(Sys.getenv("PMX_COV_BASE",if(FAM_ARG=="ppk") "true" else "false"))
+base_setting <- tolower(Sys.getenv("PMX_COV_BASE",if(isTRUE(pmx_profile(FAM_ARG)$base_covariance)) "true" else "false"))
 if(!base_setting %in% c("false","0","no","true","1","yes")) stop("PMX_COV_BASE must be true or false")
 base_requested <- base_setting %in% c("true","1","yes")
 if(!length(chosen)) {
@@ -1129,7 +1198,25 @@ if(!identical(cov_state,"complete")) covariance_entry <- c(covariance_entry,list
   disclosure=cov_notes$disclosure,diagnostics=cov_notes$notes,
   attempts=cov_notes$attempted,methods=cov_notes$methods,
   opt_in="PMX_COV_UNESTIMABLE_CONTINUE"))
-saveRDS(list(selection=if(file.exists(pmx_resolve("base_selection.dcf"))) as.list(read.dcf(pmx_resolve("base_selection.dcf"))[1,]) else NULL,data_md5=unname(tools::md5sum(MODEL$data_csv)), n_subjects=length(unique(D$id)), n_observations=sum(D$evid==0 & !is.na(D$dv)), criterion=CRIT,p_forward=P_FWD,p_backward=P_BCK,ctl=ctl_final, initial_ctl=ctl_initial, added = added, base = base, final = final, rec = rec, chosen = chosen,
+final_row <- nrow(rec)
+rec$Model[final_row] <- if(length(chosen)) paste("final model:",paste(.short_lab(chosen),collapse=" + ")) else "final model: base"
+rec$BIC[final_row] <- round(pmx_screen_bic(final),2)
+coefficients <- fixef(final); covariate_coefficients <- grep("^theta_",names(coefficients),value=TRUE)
+rec$Estimate[final_row] <- paste(sprintf("%s=%.4f",covariate_coefficients,coefficients[covariate_coefficients]),collapse=" | ")
+steps <- data.frame(Step=c("0",as.character(seq_along(chosen)),"final"),
+  Model=c(rec$Model[1L],.short_lab(chosen),rec$Model[final_row]),
+  BIC=c(rec$BIC[1L],rec$BIC[selection$kept_rows[chosen]],rec$BIC[final_row]),
+  Decision=c("reference",rep("retained",length(chosen)),"final model"),check.names=FALSE)
+dir.create("table",showWarnings=FALSE)
+write.csv(rec,file.path("table","_scm_runrecord.csv"),row.names=FALSE,na="")
+write.csv(steps,file.path("table","_scm_summary.csv"),row.names=FALSE,na="")
+ctl_final <- MODEL$ctl_out(final,chosen,REF,added=added)
+ctl_initial <- pmx_clean_ctl(nonmem_add_cov(pmx_expand_records(readLines(MODEL$model_ctl,warn=FALSE)),added)$lines)
+ctl_initial <- pmx_input_drop_ctl(ctl_initial,MODEL$data_csv,"final_model.ctl",data_ctl=MODEL$model_ctl)
+ctl_final <- pmx_input_drop_ctl(ctl_final,MODEL$data_csv,"final_fitted.ctl",data_ctl=MODEL$model_ctl)
+ctl_root <- Sys.getenv("PMX_ROOT","")
+writeLines(ctl_initial,file.path(if(nzchar(ctl_root)) ctl_root else ".","final_model.ctl"))
+saveRDS(list(selection=if(file.exists(pmx_resolve("base_selection.dcf"))) as.list(read.dcf(pmx_resolve("base_selection.dcf"))[1,]) else NULL,data_md5=unname(tools::md5sum(MODEL$data_csv)), n_subjects=length(unique(D$id)), n_observations=sum(D$evid==0 & !is.na(D$dv)), criterion=CRIT,p_forward=P_FWD,p_backward=P_BCK,rse_limit=selection$rse_limit,ctl=ctl_final, initial_ctl=ctl_initial, added = added, base = base, final = final, rec = rec, chosen = chosen,
              refs = structure(as.numeric(REF), names = toupper(names(REF))),
              assessment=selection$assessment,
              covariance=covariance_entry),

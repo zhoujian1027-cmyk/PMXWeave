@@ -1,0 +1,6 @@
+label,param,covariate,effect,reference,exponent,level
+TGI_MARKER_ALPHA0,TVALPHA0,tgi_marker,power,1,,
+BW_ALPHA0,TVALPHA0,bw,power,70,,
+AGE_ALPHA0,TVALPHA0,age,power,40,,
+ALB_ALPHA0,TVALPHA0,alb,power,3.5,,
+SEX_ALPHA0,TVALPHA0,sex,cat,,,2

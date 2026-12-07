@@ -1,4 +1,4 @@
-$PROBLEM Indirect Response (inh_kin, linear) 1-cpt IV | FOCE
+$PROBLEM Indirect Response (inh_kin, linear) 1-cpt IV | FOCE | response decreases
 
 $INPUT ID TIME DV AMT EVID CMT MDV ADDL II RATE STUDYID BW
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
+import { isAnalysisType } from './analysis_profiles.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import {resolveResult,resolveEvidence} from "./regression_layout.mjs";
+import {resolveResult,resolveEvidence,resolveSidecar} from "./regression_layout.mjs";
 import {checkReportReferences} from './report_references.mjs';
-import {fitNarrativePolicy,checkFitNarrative} from './fit_narrative_policy.mjs';
+import {fitNarrativePolicy,checkFitNarrative,checkNarrativeContent,reportContentPolicy} from './fit_narrative_policy.mjs';
 
 const args = process.argv.slice(2);
 const FIX = args.includes("--fix-evidence");
@@ -21,8 +22,11 @@ const narrPath = path.join(dir, "report_narrative.json");
 let fitPolicy;
 try {
   const evidencePath=resolveEvidence(dir,'output/report_evidence.json');
-  const family=fs.existsSync(evidencePath)?JSON.parse(fs.readFileSync(evidencePath,'utf8')).family:null;
-  fitPolicy=['ppk','pkpd','tmdd'].includes(family)?fitNarrativePolicy(dir,family):null;
+  const manifest=resolveSidecar(dir,'run_manifest.json');
+  const family=(fs.existsSync(evidencePath)?JSON.parse(fs.readFileSync(evidencePath,'utf8')).family:null)
+    ?? (fs.existsSync(manifest)?JSON.parse(fs.readFileSync(manifest,'utf8')).family:null);
+  fitPolicy=(isAnalysisType(family,'nlme') || (REQUIRE_SECTIONS && family==='er'))
+    ?fitNarrativePolicy(dir,family):null;
 } catch(e) {console.log('NARRATIVE_CHECK_BAD reason=NARRATIVE_POLICY '+e.message);process.exit(2);}
 if(fitPolicy?.required===false) {console.log('NARRATIVE_CHECK_OMITTED explicit user opt-out recorded');process.exit(0);}
 if (!fs.existsSync(narrPath)) {
@@ -65,6 +69,10 @@ let changed = 0;
 try {checkReportReferences(dir,x);} catch(e) {
   bad('NARRATIVE_REFERENCE_INVALID',narrPath,' '+e.message);process.exit(2);
 }
+try {
+  if(x.content_policy!==reportContentPolicy) throw new Error('Bind the current draft with report_narrative.mjs --write');
+  checkNarrativeContent(x);
+} catch(e) {bad('NARRATIVE_CONTENT_POLICY',narrPath,' '+e.message);process.exit(2);}
 const ev = x.evidence;
 try {if(fitPolicy) checkFitNarrative(x,fitPolicy);} catch(e) {
   bad('NARRATIVE_REQUIRED',narrPath,' '+e.message);process.exit(2);

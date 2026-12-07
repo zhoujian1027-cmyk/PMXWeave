@@ -47,7 +47,7 @@ rows <- lapply(seq_along(images),function(i) {
   size <- if(ext=="png") png_size(bytes) else c(NA_integer_,NA_integer_)
   cap <- pmx_html_figure_caption(img)
   caption <- if(inherits(cap,"xml_missing")) "" else pmx_html_text(cap)
-  data.frame(n=i,file=file,section=pmx_html_figure_heading(img),caption=caption,
+  data.frame(n=i,file=file,section=pmx_html_figure_heading(img),section_id=pmx_html_section_id(img),caption=caption,
     width_px=size[1],height_px=size[2],bytes=length(bytes),source_html_md5=source_hash,
     image_md5=unname(tools::md5sum(dest)),stringsAsFactors=FALSE)
 })

@@ -1,4 +1,4 @@
-$PROBLEM Indirect Response (inh_kin, emax) 1-cpt PO | BAYES
+$PROBLEM Indirect Response (inh_kin, emax) 1-cpt PO | BAYES | response decreases
 
 $INPUT ID TIME DV AMT EVID CMT MDV ADDL II RATE STUDYID BW SEX
 
@@ -36,7 +36,7 @@ R0 = TVR0 * EXP(ETA(5))
 KOUT = TVKOUT
 KIN = R0 * KOUT
 A_0(3) = R0
-IMAX = TVIMAX * EXP(ETA(4))
+IMAX = TVIMAX/(TVIMAX + (1-TVIMAX)*EXP(-ETA(4)))
 IC50 = THETA(8)
 S2 = VC
 
@@ -73,7 +73,7 @@ $THETA
 1 ; THETA(4) SEXEFF
 (0, 10) ; THETA(5) TVR0
 (0, 0.1) ; THETA(6) TVKOUT
-(0, 1) ; THETA(7) TVIMAX
+(0, 0.8, 1) ; THETA(7) TVIMAX
 (0, 100) ; THETA(8) TVIC50
 
 $OMEGA
@@ -99,7 +99,7 @@ $THETAP
 1 FIX
 10 FIX
 0.1 FIX
-1 FIX
+0.8 FIX
 100 FIX
 
 $THETAPV BLOCK(8) FIX

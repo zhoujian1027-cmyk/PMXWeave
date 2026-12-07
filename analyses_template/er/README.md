@@ -7,11 +7,11 @@ the returned job ID. Use this configuration guide for routine reports.
 
 Run analyses_template/tools/run_er.sh <study> --data=actual.csv. The input stays unchanged. Use study pmx_config.R or --config=path to override the configuration blocks; use --template=path for a study Rmd. A matching study er_analysis.Rmd is preferred automatically. To refresh ONLY the .docx after a prose-only edit (`report_narrative.json` / `report_metadata.dcf`), run `analyses_template/tools/run_er.sh <study> --word-only --async`: it reuses the published HTML, renders no Rmd and refits nothing, and stages those optional inputs itself. Never hand-build a Word job.
 
-Before submission, follow references/report_rules.md, Covariate intake (every report family).
+Before submission, follow [inputs and covariates](../../references/report_rules.md#shared-requirements).
 Inspect actual study fields and record COVARIATE_REVIEW in pmx_config.R; explicitly set
 CON_COV/CAT_COV from that review. For a raw field used solely to derive a modeled covariate,
 record the raw field as excluded and give the derived field the role used in the model.
-Configuration: CON_COV/CAT_COV declare types; COV_LABEL/COV_UNIT/COV_LEVELS define displays; COV_REF is modal or a named per-variable reference vector; COV_DERIVE defines study-appropriate derived variables; DOSE_VAR/REG_LABEL define descriptive grouping. Check endpoint event/censor codes and exposure scale before fitting. Explicit study units/cutoffs take precedence over examples. Declare the albumin unit in COV_UNIT. Baseline albumin is summarized below 35 g/L (3.5 g/dL) when the declared unit is supported. Set ALBUMIN_LLN in the declared units to use the study limit. Continuous albumin remains continuous if selected for modeling.
+Configuration: CON_COV/CAT_COV declare types; COV_LABEL/COV_UNIT/COV_LEVELS define displays; COV_REF is modal or a named per-variable reference vector; COV_DERIVE defines study-appropriate derived variables. Set LDH_ULN or NEUT_LLN only when the study specifies those reference limits in the input units. Define meaningful display levels and use the fitted reference when interpreting a derived category; DOSE_VAR/REG_LABEL define descriptive grouping. Check endpoint event/censor codes and exposure scale before fitting. Explicit study units/cutoffs take precedence over examples. Declare the albumin unit in COV_UNIT. Baseline albumin is summarized below 35 g/L (3.5 g/dL) when the declared unit is supported. Set ALBUMIN_LLN in the declared units to use the study limit. Continuous albumin remains continuous if selected for modeling.
 
 Declared but unavailable covariates are recorded as unevaluated, never a no-effect finding. Fits use complete cases for their actual variables, with the categorical reference selected on the fitted sample. Efficacy candidates are compared with exposure-only models on matching rows. SAE uses forward addition and backward elimination by BIC, with exposure retained throughout. Each nested comparison uses matching rows and records the sample size. N labels use the fitted sample; final models carry unique retained covariates. Failed/unestimable endpoint fits are recorded in diagnostics.
 
@@ -60,7 +60,9 @@ synthesizes the named endpoint patterns and relevant uncertainty, instead of rep
 stating that the plotted curves were unadjusted. The SAE logistic regression section reports the exposure-only
 base estimates, stepwise selection record, distinct final-model estimates, and an odds-ratio forest
 plot when estimable. Interpret formal models in their corresponding regression sections. Set
-SAFETY_MODEL_ENDPOINTS in pmx_config.R to choose the prespecified safety endpoints for formal modeling.
+SAFETY_MODEL_ENDPOINTS in pmx_config.R only when the study plan explicitly names other formal safety endpoints.
+The default is SAE. Data columns alone do not define additional formal safety analyses.
+For repeat runs, carry forward the reviewed covariate definitions, derived variables and cutoffs from the study configuration.
 To use a different endpoint catalogue, set SAFETY_DEF to a list of entries with var (the binary
 endpoint column), lab (its display label), and optional time (the event-time column).
 Safety logistic captions omit "Exploratory" and include the existing dose-exposure panel when dose is

@@ -46,3 +46,9 @@ COVARIATE_REVIEW <- data.frame(
   ),
   stringsAsFactors = FALSE
 )
+
+data_path <- Sys.getenv("PMX_DATA")
+if (nzchar(data_path) && file.exists(data_path)) {
+  fields <- names(read.csv(data_path, nrows = 0L, check.names = FALSE))
+  if (!"WTBL" %in% fields) COVARIATE_REVIEW <- subset(COVARIATE_REVIEW, variable != "WTBL")
+}

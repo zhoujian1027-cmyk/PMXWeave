@@ -19,6 +19,8 @@ output:
 .cpu_path <- .cpu_paths[file.exists(.cpu_paths)][1]
 if(is.na(.cpu_path)) stop("PMX_CPU_TOOLKIT_REQUIRED: complete reusable toolkit required")
 source(.cpu_path)
+source(file.path(dirname(.cpu_path),"..","analyses_template","tools","model_contract.R"))
+source(file.path(dirname(.cpu_path),"ppk_report_support.R"),local=TRUE)
 pmx_cpu_setup(threads=1L)
 
 knitr::opts_chunk$set(error=FALSE,
@@ -62,18 +64,6 @@ suppressPackageStartupMessages({
 ```
 
 ```{r load-estimates, include=FALSE}
-pmx_input <- function(nm, what = "report input", required = TRUE) {
-  if(grepl("_data[.]csv$",nm) && nzchar(Sys.getenv("PMX_DATA",""))) return(Sys.getenv("PMX_DATA"))
-  cand <- c(file.path("02_html", nm), nm, file.path("..", "02_html", nm), file.path("..", nm))
-  hit <- cand[file.exists(cand)]
-  if (length(hit)) return(hit[1])
-  if (required) stop(what, " not found: ", nm,
-                     "\n  looked in: ", paste(unique(cand), collapse = ", "),
-                     "\n  stage 2 (s2_freeze.R) writes <fam>_estimates.zip and <fam>_scm_final.zip",
-                     " into 02_html/; the model .cpp files and the dataset live beside it",
-                     call. = FALSE)
-  NA_character_
-}
 SCM_FINAL <- pmx_input("tmdd_scm_final.zip", "stage-2 SCM fit archive", required = FALSE)
 use_scm <- USE_SCM_FINAL && !is.na(SCM_FINAL)
 fit <- nlmixr2save::loadFit(sub("\\.zip$", "", if (use_scm) SCM_FINAL else
@@ -81,12 +71,6 @@ fit <- nlmixr2save::loadFit(sub("\\.zip$", "", if (use_scm) SCM_FINAL else
 CPP_SIM <- pmx_input("final_model.cpp", "mrgsolve translation of the final model")
 CPP_EBE <- pmx_input("tmdd_ebe.cpp", "EBE exposure simulator")
 # S2 simulator sources are immutable gate artifacts. Rendering updates private copies.
-private_simulator <- function(path) {
-  destination <- tempfile("pmx_sim_",fileext=".cpp")
-  code <- readLines(path,warn=FALSE)
-  writeLines(gsub("\\bIPRED2\\b","IPRED_TARGET",code),destination)
-  destination
-}
 CPP_SIM <- private_simulator(CPP_SIM)
 CPP_EBE <- private_simulator(CPP_EBE)
 
@@ -105,6 +89,9 @@ fixef_clean <- local({
 
 frozen_path <- pmx_input("artifacts/s2/final.rds","frozen SCM record",required=FALSE)
 frozen_search <- if(!is.na(frozen_path)) readRDS(frozen_path)$search else NULL
+fit_spec <- frozen_search$data_spec
+if(is.null(fit_spec)) fit_spec <- pmx_fit_metadata()$spec
+fit_time_label <- pmx_fit_time_label(fit_spec)
 scm_cov <- unique(toupper(c(tryCatch(as.character(fit$muRefCovariateDataFrame$covariate),error=function(e) character()),
   unlist(lapply(frozen_search$added,function(group) vapply(group,function(e) e$cov,""))))))
 SCM_CPP_MAP <- c(vc = "VC", cl = "CL")
@@ -134,6 +121,7 @@ source(pmx_shared_src("report_aug.R"))
   p <- pmx_input("artifacts/s2/final_fitted.ctl", "frozen control stream", required = FALSE)
   if (is.na(p)) character() else readLines(p, warn = FALSE)
 }
+fixef_clean <- pmx_fixed_coefficients(fixef_clean,pmx_fixed_theta(.report_ctl))
 est_aug <- pmx_fit_natural(pmx_est_aug(fit, CPP_SIM, endpoints=c(`1`="IPRED",`2`="IPRED_TARGET"), fixed=fixef_clean), .report_ctl)
 
 est <- list(
@@ -204,41 +192,14 @@ sample_subjects <- function(x,n=9L) {
   x[sample.int(length(x),min(n,length(x)))]
 }
 
-dose_fct <- function(x) {
-  u <- unique(as.character(x))
-  n <- suppressWarnings(as.numeric(sub("^\\s*([0-9.]+).*$", "\\1", u)))
-  factor(as.character(x), levels = if (all(!is.na(n))) u[order(n)] else sort(u))
-}
-
 vpc_panels <- function(p, ylab) {
   pmx_fit_vpc_panels(p,ylab,log_ymin=VPC_LOG_YMIN)
-}
-
-prof_panels <- function(prof, ylab) {
-  floor_lo <- min(prof$Mean[prof$Mean > 0], na.rm = TRUE) / 2
-  prof <- prof %>%
-    mutate(lo = pmax(Mean - SD, floor_lo), hi = Mean + SD)
-  prof <- prof %>% mutate(DOSE = dose_fct(DOSE))
-  p <- ggplot(prof, aes(TIME, Mean, colour = DOSE)) +
-    geom_line() + geom_point(size = 1.6) +
-    geom_errorbar(aes(ymin = lo, ymax = hi), width = 0.6, alpha = 0.5) +
-    labs(x = "Time (h)", y = ylab, colour = "Dose") + theme_bw()
-  gridExtra::grid.arrange(
-    p + labs(y = paste0(ylab, " (linear scale)")),
-    p + scale_y_log10() + labs(y = paste0(ylab, " (log scale)")),
-    nrow = 1)
 }
 
 ```
 
 ```{r report-support, include=FALSE}
-report_dirs <- c(file.path(dirname(Sys.getenv("STAGES_DIR","")),"ppk_report_support.R"),
-  file.path(Sys.getenv("PMX_TOOLKIT",""),"word-report","ppk_report_support.R"),
-  file.path(dirname(.cpu_path),"ppk_report_support.R"))
-report_support <- report_dirs[file.exists(report_dirs)]
-if(!length(report_support)) stop("PPK report support missing: use the complete workspace toolkit")
-source(report_support[1])
-source(file.path(dirname(report_support[1]),"result_narrative.R"))
+source(file.path(dirname(.cpu_path),"result_narrative.R"),local=TRUE)
 report_root <- Sys.getenv("PMX_ROOT",getwd())
 current_bundle <- tryCatch(pmx_result_bundle(report_root,"tmdd",pmx_input("tmdd_data.csv")),error=function(e) NULL)
 current_prose <- if(is.null(current_bundle)) list() else pmx_study_prose(report_root,current_bundle)
@@ -260,9 +221,12 @@ table.ppk-parameters td:first-child:has(strong) {white-space:nowrap;}
 
 ```{r read-data}
 df <- read.csv(pmx_input("tmdd_data.csv", "analysis dataset"), na.strings = ".")
+fitted_dv <- df[[match(pmx_dv_alias(.report_ctl), toupper(names(df)))]]
 df$DV <- pmx_observed_dv(df, .report_ctl)
-if(!"MDV" %in% names(df)) df$MDV <- as.integer(df$EVID!=0 | is.na(df$DV))
+if(!"MDV" %in% names(df)) df$MDV <- as.integer(df$EVID!=0 | is.na(fitted_dv))
 df <- pmx_fit_endpoint_view(df,dat,tmdd_aug_endpoint)
+df$FIT_OBSERVATION <- with(df, EVID == 0 & MDV == 0 & is.finite(fitted_dv) & is.finite(DV))
+if(pmx_dv_is_log(.report_ctl)) df$FIT_OBSERVATION <- df$FIT_OBSERVATION & df$DV > 0
 drug_obs <- df %>% filter(EVID == 0, MDV == 0, ENDPOINT == 1L)
 target_obs <- df %>% filter(EVID == 0, MDV == 0, ENDPOINT == 2L)
 dose_rec <- df %>% filter(EVID == 1)
@@ -273,14 +237,17 @@ if(!"MDV" %in% names(df)) df$MDV <- as.integer(df$EVID!=0 | is.na(df$DV))
 cov_tab <- df %>% distinct(ID, .keep_all = TRUE)
 
 summary_tab <- data.frame(
-  Metric = c("Subjects", "Total records", "Free drug observations",
-             "Total target observations", "Dose groups (mg)",
+  Metric = c("Subjects", "Total records", "Source free drug observations",
+             "Source total target observations", "Evaluable free drug observations",
+             "Evaluable total target observations", "Dose groups",
              "Subjects per dose group", "Median BW (kg)", "% Female"),
   Value = c(
     nrow(cov_tab),
     nrow(df),
     nrow(drug_obs),
     nrow(target_obs),
+    sum(df$FIT_OBSERVATION & df$ENDPOINT == 1L, na.rm = TRUE),
+    sum(df$FIT_OBSERVATION & df$ENDPOINT == 2L, na.rm = TRUE),
     paste(sort(unique(cov_tab$DOSE)), collapse = ", "),
     paste(sprintf("%s: n=%d", names(table(cov_tab$DOSE)),
                   as.integer(table(cov_tab$DOSE))), collapse = "; "),
@@ -300,6 +267,8 @@ subj_dose <- dose_rec %>% distinct(ID, DOSE) %>%
 
 ```{r reusable-methods, results='asis'}
 methods <- pmx_fit_method_sections(if(is.null(current_bundle)) list() else current_bundle$result,"tmdd")
+methods[["4.1 Software and strategy"]] <- c(methods[["4.1 Software and strategy"]],current_prose$Methods)
+methods[["4.3.2 Final model development"]] <- c(methods[["4.3.2 Final model development"]],current_prose$CovariateAnalysis)
 for(title in names(methods)) {
   cat("\n\n## ",sub("^[0-9.]+ +","",title),"\n\n",sep="")
   cat(paste(methods[[title]],collapse="\n\n"),"\n\n")
@@ -409,34 +378,23 @@ cat(sprintf('<div class="figure"><img src="%s" style="width:100%%" /><p class="c
 fit_result_text("5.2 Base model")
 ```
 
+```{r base-param-table, results='asis'}
+parameter_tables <- pmx_fit_report_tables(frozen_search)
+pmx_fit_emit_tables(parameter_tables$base)
+```
+
 # 3. Parameter Estimates
 
 ```{r final-interpretation, results='asis'}
 fit_result_text("5.4 Final model")
 ```
 
-```{r param-table}
-all_tab <- pmx_fit_parameter_table(fit,if(!is.null(frozen_search$ctl)) frozen_search$ctl else character(),frozen_search$added)
-pmx_fit_kable(all_tab,"Population Parameter Estimates")
+```{r param-table, results='asis'}
+for(note in parameter_tables$final_note) cat("\n\n",note,"\n\n",sep="")
+pmx_fit_emit_tables(parameter_tables$final)
 ```
 
-## 3.1 Derived Parameters
-
-```{r derived-params}
-fe <- est$fixef
-KSYN_est <- fe["TVKDEG"] * fe["TVRSS"]   # natural-scale thetas from the ctl
-KSS_est <- fe["TVKSS"]                    # KSS = (KOFF + KINT) / KON
-
-derived_tab <- data.frame(
-  Parameter = c("KSYN (synthesis rate, nM/h)", "KSS (quasi-steady-state binding constant, nM)"),
-  Estimate = round(c(KSYN_est, KSS_est), 4),
-  Interpretation = c("Target turnover rate at baseline",
-                     "Effective binding parameter incorporating dissociation and internalization")
-)
-kable(derived_tab, caption = "Derived TMDD Parameters", align = "lcl")
-```
-
-## 3.2 Bootstrap Confidence Intervals
+## 3.1 Bootstrap Confidence Intervals
 
 ```{r bootstrap-report, fig.width=10, fig.height=7}
 if (SHOW_BOOTSTRAP && file.exists("tmdd_bootstrap.zip")) {
@@ -467,34 +425,7 @@ if (SHOW_BOOTSTRAP && file.exists("tmdd_bootstrap.zip")) {
 fit_result_text("5.3 Covariate selection")
 ```
 
-```{r scm-report}
-if (SHOW_SCM) {
-  frozen_record <- pmx_input("artifacts/s2/final.rds", "frozen SCM record", required = FALSE)
-  rec <- if (!is.na(frozen_record)) readRDS(frozen_record)$search$rec else NULL
-  if (is.null(rec)) {
-    legacy_record <- pmx_input("tmdd_scm_record.csv", "SCM record", required = FALSE)
-    if (!is.na(legacy_record)) rec <- read.csv(legacy_record, check.names = FALSE)
-  }
-  if (!is.null(rec) && nrow(rec)) {
-    fields <- if ("Model" %in% names(rec))
-      c("Step", "Model", "BIC", "Estimate", "Decision") else
-      c("step", "searchType", "covar", "var", "objf", "deltObjf",
-        "AIC", "BIC", "qchisqr", "pchisqr", "included")
-    display <- pmx_fit_scm_display(rec[, intersect(fields, names(rec)), drop = FALSE])
-    display[] <- lapply(display, function(x) {
-      if (anyNA(x)) { x <- as.character(x); x[is.na(x)] <- "" }
-      x
-    })
-    print(kable(display, digits = 4,
-                caption = "Covariate search run record (forward and backward steps)"))
-    if ("Decision" %in% names(rec) && any(rec$Decision == "Fit failed", na.rm = TRUE))
-      cat("Failed fits were excluded from model comparisons. Blank cells do not represent zero.\n")
-    if (exists("use_scm") && use_scm)
-      cat("The analysis model of this report already includes the kept effects",
-          "(their sizes are in the parameter table above).\n")
-  }
-}
-```
+
 
 # 4. Steady-State Exposure from the EBEs
 
@@ -580,46 +511,39 @@ if(!has_target_capture) cat("\nTarget covariate-impact figures are unavailable: 
 
 ```{r diagnostics-interpretation, results='asis'}
 fit_result_text("5.5 Model evaluation")
-for(note in pmx_fit_optimization_note(fit)) cat("\n\n",note,"\n\n",sep="")
-```
-## CWRES Diagnostics
-
-```{r cwres-diagnostics, results='asis', fig.width=10, fig.height=7, fig.cap="CWRES diagnostics by drug and target endpoint"}
-cwres_panels <- list()
-aug <- tmdd_with_endpoint(est$aug)
-for(role in c("Drug","Target")) {
-  panels <- pmx_fit_residual_plots(aug,if(role=="Drug") 1L else 2L,role,
-    if(role=="Drug") "Drug concentration" else "Target response",endpoint_column="ENDPOINT")
-  if(!length(panels)) cat("\nNative CWRES are unavailable for ",role,"; its CWRES diagnostic is omitted.\n",sep="")
-  cwres_panels <- c(cwres_panels,panels)
-}
-if(length(cwres_panels)) {
-  for(i in seq_along(cwres_panels)) cwres_panels[[i]] <- cwres_panels[[i]]+labs(tag=LETTERS[i])
-  gridExtra::grid.arrange(grobs=cwres_panels,ncol=2)
-}
 ```
 
 ## 5.1 Free Drug Goodness-of-Fit
 
 ```{r drug-gof, fig.width=12, fig.height=8, fig.cap="Drug observed versus population and individual predictions"}
-panels <- pmx_fit_gof_plots(tmdd_with_endpoint(est$aug),1L,"Drug","Drug concentration",extra=FALSE,endpoint_column="ENDPOINT")
+panels <- pmx_fit_gof_plots(tmdd_with_endpoint(est$aug),1L,"Drug","Drug concentration",extra=FALSE,endpoint_column="ENDPOINT",time_label=fit_time_label)
 if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=2)
 ```
 
+```{r drug-gof-cwres, results='asis', fig.width=10, fig.height=4, fig.cap="Free drug CWRES diagnostics versus population prediction and time"}
+panels <- pmx_fit_residual_plots(tmdd_with_endpoint(est$aug),1L,"Free drug","Drug concentration",endpoint_column="ENDPOINT",time_label=fit_time_label)
+if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=2) else cat("\nNative CWRES were unavailable for the Free drug endpoint.\n")
+```
+
 ```{r drug-gof-extra, fig.width=12, fig.height=4, fig.cap="Drug weighted-residual diagnostics and fitted time profiles"}
-panels <- pmx_fit_gof_plots(tmdd_with_endpoint(est$aug),1L,"Drug","Drug concentration",extra=TRUE,endpoint_column="ENDPOINT")
+panels <- pmx_fit_gof_plots(tmdd_with_endpoint(est$aug),1L,"Drug","Drug concentration",extra=TRUE,endpoint_column="ENDPOINT",time_label=fit_time_label)
 if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=3)
 ```
 
 ## 5.2 Total Target Goodness-of-Fit
 
 ```{r target-gof, fig.width=12, fig.height=8, fig.cap="Target observed versus population and individual predictions"}
-panels <- pmx_fit_gof_plots(tmdd_with_endpoint(est$aug),2L,"Target","Target response",extra=FALSE,endpoint_column="ENDPOINT")
+panels <- pmx_fit_gof_plots(tmdd_with_endpoint(est$aug),2L,"Target","Target response",extra=FALSE,endpoint_column="ENDPOINT",time_label=fit_time_label)
 if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=2)
 ```
 
+```{r target-gof-cwres, results='asis', fig.width=10, fig.height=4, fig.cap="Total target CWRES diagnostics versus population prediction and time"}
+panels <- pmx_fit_residual_plots(tmdd_with_endpoint(est$aug),2L,"Total target","Target concentration",endpoint_column="ENDPOINT",time_label=fit_time_label)
+if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=2) else cat("\nNative CWRES were unavailable for the Total target endpoint.\n")
+```
+
 ```{r target-gof-extra, fig.width=12, fig.height=4, fig.cap="Target weighted-residual diagnostics and fitted time profiles"}
-panels <- pmx_fit_gof_plots(tmdd_with_endpoint(est$aug),2L,"Target","Target response",extra=TRUE,endpoint_column="ENDPOINT")
+panels <- pmx_fit_gof_plots(tmdd_with_endpoint(est$aug),2L,"Target","Target response",extra=TRUE,endpoint_column="ENDPOINT",time_label=fit_time_label)
 if(length(panels)) gridExtra::grid.arrange(grobs=panels,ncol=3)
 ```
 
@@ -669,16 +593,21 @@ ggplot(auc_by_dose, aes(DOSE_GRP, AUC_DN)) +
 
 ## 5.5 VPC (Visual Predictive Check)
 
+The observed and simulated checks use the same evaluable response records. Source measurements without a valid fitted-scale response can appear in the exploratory summaries.
+
 ```{r vpc, eval=RUN_VPC, fig.width=9, fig.height=9, fig.cap=c("Visual predictive check of drug concentrations","Visual predictive check of target response")}
 require_vpc_contract(CPP_SIM,c("DV_L","DV_R"))
 update_cpp_covariates(CPP_SIM, fit, SCM_CPP_MAP)
 
 mod_sim <- pmx_report_update_model(mread(CPP_SIM),est)
 
-sim_data <- df %>%
+vpc_data <- df %>% filter(EVID != 0 | FIT_OBSERVATION)
+vpc_keys <- vpc_data %>% filter(FIT_OBSERVATION) %>%
+  transmute(ID = as.character(ID), time = TIME, cmt = as.integer(ENDPOINT))
+sim_data <- vpc_data %>%
   transmute(ID, time = TIME, evid = EVID, amt = AMT, cmt = CMT, mdv = MDV, endpoint = ENDPOINT)
-for(v in intersect(c("RATE","II","ADDL","SS"),names(df))) sim_data[[tolower(v)]] <- df[[v]]
-sim_data <- pmx_sim_covariates(mod_sim,sim_data,df,scm_cov,names(est$fixef))
+for(v in intersect(c("RATE","II","ADDL","SS"),names(vpc_data))) sim_data[[tolower(v)]] <- vpc_data[[v]]
+sim_data <- pmx_sim_covariates(mod_sim,sim_data,vpc_data,scm_cov,names(est$fixef))
 
 vpc_pop <- mod_sim %>% mrgsolve::zero_re() %>% data_set(sim_data) %>%
   carry_out(evid, cmt, mdv, endpoint) %>%
@@ -694,11 +623,11 @@ aug_pred <- aug_pred %>%
   filter(ENDPOINT %in% c(1L, 2L), !is.na(PRED)) %>%
   transmute(ID = as.character(ID), time = TIME,
             cmt = as.integer(ENDPOINT),
-            PRED)
+            PRED) %>% semi_join(vpc_keys, by = c("ID","time","cmt"))
 aug_pred <- unique_prediction(aug_pred,c("ID","time","cmt"))
 
 vpc_obs <- function(cmt_id) {
-  d <- df %>% filter(EVID == 0, ENDPOINT == cmt_id, MDV == 0) %>%
+  d <- vpc_data %>% filter(FIT_OBSERVATION, ENDPOINT == cmt_id) %>%
     transmute(ID_chr = as.character(ID), ID, time = TIME, DV,
               cmt = as.integer(ENDPOINT)) %>%
     left_join(aug_pred, by = c("ID_chr" = "ID", "time", "cmt")) %>%
@@ -717,7 +646,11 @@ vpc_sim_pred <- function(cmt_id) {
 
 # Validate once before spending the VPC simulation budget; a strict reference never refits.
 pmx_sim_prediction_check(aug_pred,transform(vpc_pop,POP_PRED=pmx_natural(POP_PRED,.vpc_ctl)),keys=c("ID","time","cmt"),tag="VPC tmdd",
-  reference=function() { x <- pmx_native_population(fit,convert=function(value,endpoint) pmx_natural(value,.vpc_ctl));x$cmt <- x$dvid;x },diagnostics=file.path("table","_simulator_validation.json"))
+  reference=function() {
+    x <- pmx_native_population(fit,convert=function(value,endpoint) pmx_natural(value,.vpc_ctl))
+    x$cmt <- x$dvid
+    semi_join(x, vpc_keys, by = c("ID","time","cmt"))
+  },diagnostics=file.path("table","_simulator_validation.json"))
 # Both observed and simulated pcVPC use this one validated population reference.
 aug_pred <- transform(vpc_pop,PRED=pmx_natural(POP_PRED,.vpc_ctl))
 
@@ -740,16 +673,14 @@ if (anyNA(vpc_sim$PRED))
 
 for(endpoint in c(1L,2L)) pmx_vpc_records(vpc_obs(endpoint),vpc_sim_pred(endpoint),VPC_NSIM)
 
-vpc <- observed(vpc_obs(1), x = time, y = DV) %>%
-  simulated(vpc_sim_pred(1), y = IPRED) %>%
-  binning(bin = "jenks", nbins = 6) %>%
+binned_vpc <- pmx_vpc_binning(vpc_obs(1),vpc_sim_pred(1))
+vpc <- binned_vpc %>%
   vpcstats(qpred = c(0.05, 0.5, 0.95))
 
 vpc_panels(plot(vpc), "Free Drug (nM)")
 
-vpc_target <- observed(vpc_obs(2), x = time, y = DV) %>%
-  simulated(vpc_sim_pred(2), y = IPRED) %>%
-  binning(bin = "jenks", nbins = 6) %>%
+binned_vpc_target <- pmx_vpc_binning(vpc_obs(2),vpc_sim_pred(2))
+vpc_target <- binned_vpc_target %>%
   vpcstats(qpred = c(0.05, 0.5, 0.95))
 
 vpc_panels(plot(vpc_target), "Total Target (nM)")
@@ -759,10 +690,8 @@ for(note in pmx_fit_simulator_note()) cat(note,"\n\n")
 ```
 
 ```{r pcvpc, eval=RUN_VPC, fig.width=9, fig.height=9, fig.cap=c("Prediction-corrected visual predictive check of drug concentrations","Prediction-corrected visual predictive check of target response")}
-pcvpc <- observed(vpc_obs(1), x = time, y = DV) %>%
-  simulated(vpc_sim_pred(1), y = IPRED) %>%
+pcvpc <- binned_vpc %>%
   predcorrect(pred = PRED) %>%
-  binning(bin = "jenks", nbins = 6) %>%
   vpcstats(qpred = c(0.05, 0.5, 0.95))
 
 vpc_panels(
@@ -772,10 +701,8 @@ vpc_panels(
     size = 1, alpha = 0.35)
   , "Prediction-corrected free drug (nM)")
 
-pcvpc_target <- observed(vpc_obs(2), x = time, y = DV) %>%
-  simulated(vpc_sim_pred(2), y = IPRED) %>%
+pcvpc_target <- binned_vpc_target %>%
   predcorrect(pred = PRED) %>%
-  binning(bin = "jenks", nbins = 6) %>%
   vpcstats(qpred = c(0.05, 0.5, 0.95))
 
 vpc_panels(
@@ -830,4 +757,18 @@ if(length(current_prose$Discussion)) cat(paste(current_prose$Discussion,collapse
 
 ```{r conclusions, results='asis'}
 if(length(current_prose$Conclusion)) cat(paste(current_prose$Conclusion,collapse="\n\n"),"\n")
+```
+
+# Appendix C: Run record
+
+```{r scm-report, results='asis'}
+if (SHOW_SCM) {
+  frozen_record <- pmx_input("artifacts/s2/final.rds", "frozen SCM record", required = FALSE)
+  rec <- if (!is.na(frozen_record)) readRDS(frozen_record)$search$rec else NULL
+  if (is.null(rec)) {
+    legacy_record <- pmx_input("tmdd_scm_record.csv", "SCM record", required = FALSE)
+    if (!is.na(legacy_record)) rec <- read.csv(legacy_record, check.names = FALSE)
+  }
+  pmx_fit_scm_kable(rec)
+}
 ```

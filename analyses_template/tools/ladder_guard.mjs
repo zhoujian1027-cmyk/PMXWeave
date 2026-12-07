@@ -15,7 +15,7 @@ try {
     throw Error('LADDER_TOOLKIT_LAYOUT: pass the complete workspace root; do not assemble .toolkit copies');
   const screen=path.basename(dir)==='01_screen'?dir:fs.existsSync(path.join(dir,'01_screen'))?path.join(dir,'01_screen'):dir;
   const models=modelsArg.trim()?modelsArg.split(/[,\s]+/).filter(Boolean):fs.readdirSync(screen)
-    .filter(n=>n.endsWith('.ctl')&&!/^(base_model|final_model|recommended_base|ppk_model|pkpd_model|tmdd_model)\.ctl$/.test(n)).sort().slice(0,Math.max(1,Number(capArg)||6));
+    .filter(n=>n.endsWith('.ctl')&&!/^(base_model|final_model|recommended_base|[a-z][a-z0-9_-]*_model)\.ctl$/.test(n)).sort().slice(0,Math.max(1,Number(capArg)||6));
   const ladder=fs.readFileSync(path.join(toolkit,'analyses_template','tools','fit_ladder.R'),'utf8').replace(/\r\n/g,'\n');
   const contract=fs.readFileSync(path.join(toolkit,'analyses_template','tools','model_contract.R'),'utf8').replace(/\r\n/g,'\n');
   const version=ladder.match(/^LADDER_VER\s*<-\s*([0-9]+)L?/m);

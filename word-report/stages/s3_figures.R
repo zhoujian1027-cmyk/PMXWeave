@@ -26,27 +26,11 @@ stage_invalidate(c("s3","s5"))
 FIGDIR <- gpath("word", "figure")
 TBLDIR <- gpath("word", "table")
 if (!dir.exists("figure")) dir.create("figure")
-html     <- abs_root(paste0(FAM, "_report.html"))
-fig_prog <- c("make_figures.R", file.path("scripts", "make_figures.R"))
-fig_prog <- c(abs_root(fig_prog)[file.exists(abs_root(fig_prog))],
-              fig_prog[file.exists(fig_prog)])
-
-if(FAM %in% c("ppk","pkpd","tmdd")) fig_prog <- character() # Every Word figure must be extracted from the current HTML.
-if (length(fig_prog)) {
-  cat("route: family figure program (", fig_prog[1], ")\n", sep = "")
-  if (nzchar(NSIM)) Sys.setenv(PPK_NSIM = NSIM)
-  status <- system2("Rscript", shQuote(fig_prog[1]))
-  if (status != 0) stop("S3: ", fig_prog[1], " exited ", status,
-                        " - the gate is NOT written", call. = FALSE)
-} else if (file.exists(html)) {
-  cat("route: extract_figures.R on ", html, "\n", sep = "")
-  status <- system2("Rscript", c(shQuote(file.path(WR, "extract_figures.R")),
-                                 shQuote(html), "--out", shQuote(abs_root(FIGDIR))))
-  if (status != 0) stop("S3: extract_figures.R exited ", status, call. = FALSE)
-} else {
-  stop("S3: no figure route - this directory has neither make_figures.R nor ",
-       html, ". Add the figure program, or run S4 first and re-run S3.", call. = FALSE)
-}
+html     <- abs_root(pmx_fit_report_file(FAM,"html"))
+if(!file.exists(html)) stop("S3: generate the HTML report before extracting Word assets")
+status <- system2("Rscript", c(shQuote(file.path(WR,"extract_figures.R")),
+  shQuote(html),"--out",shQuote(abs_root(FIGDIR))))
+if(status!=0) stop("S3: figure extraction failed")
 
 if (file.exists(html)) {
   if (!dir.exists("table")) dir.create("table")
@@ -68,5 +52,4 @@ if(!file.exists(abs_root(gpath("word","figure","_html_figures.csv"))) ||
   stop("S3 requires current figure/table manifests from its extraction route")
 cat("figures:", length(grep("\\.png$", outs, value = TRUE)), "\n")
 stage_close("s3", inputs = stage_inputs("s3", FAM), outputs = outs,
-            note = paste("route:", if (length(fig_prog)) basename(fig_prog[1]) else "extract_figures.R",
-                         "| frozen input: artifacts/s2/final.rds"))
+            note = "Assets extracted from the current HTML report")

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isAnalysisType, analysisProfile } from './analysis_profiles.mjs';
 // Read-only completed covariance handoff: restore recorded settings before queue submission.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,7 +16,7 @@ const readManifest=p=>{
   return {rows,contracts:lines.filter(l=>l.startsWith('# contract\t')).map(l=>l.slice(11))};
 };
 try {
-  if(!dirArg || !dataArg || !['ppk','pkpd','tmdd'].includes(family)) throw Error('invalid handoff arguments');
+  if(!dirArg || !dataArg || !isAnalysisType(family,'nlme')) throw Error('invalid handoff arguments');
   const dir=fs.realpathSync(dirArg),html=layout==='flat'?dir:path.join(dir,'02_html');
   const s1=path.join(html,'artifacts','s1'),s1c=path.join(html,'artifacts','s1c');
   if(!fs.existsSync(path.join(s1c,'S1C_DONE'))) process.exit(0);
@@ -50,7 +51,7 @@ try {
   if(fields.length<11) throw Error('unsupported settings receipt; preserve completed covariance');
   const values=fields.slice(-3);
   values.forEach((v,i)=>{if(!validators[i].test(v)) throw Error('invalid recorded '+keys[i]);});
-  const defaults=['s','r',family==='ppk'?'true':'false'];
+  const defaults=['s','r',analysisProfile(family).base_covariance?'true':'false'];
   const semantic=(v,i)=>i===2 ? (['true','1','yes'].includes((v||defaults[i]).toLowerCase())?'true':'false') : (v||defaults[i]);
   const explicitChanges=keys.filter((k,i)=>process.env[k]!==undefined &&
     semantic(process.env[k],i)!==semantic(values[i],i));

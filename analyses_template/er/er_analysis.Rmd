@@ -20,6 +20,7 @@ output:
 .cpu_path <- .cpu_paths[file.exists(.cpu_paths)][1]
 if(is.na(.cpu_path)) stop("PMX_CPU_TOOLKIT_REQUIRED: complete reusable toolkit required")
 source(.cpu_path)
+source(file.path(dirname(.cpu_path),"result_narrative.R"),local=TRUE)
 pmx_cpu_setup(threads=1L)
 knitr::opts_chunk$set(error=FALSE,
   echo = FALSE,          # report output; set TRUE to show the code
@@ -47,7 +48,7 @@ suppressPackageStartupMessages({
 ```{r switches}
 DATA_FILE <- Sys.getenv("PMX_DATA", "")      # NULL = auto-discover the study's csv (see the adapter).
 OUT_DIR   <- Sys.getenv("PMX_OUTPUT_DIR", "output")
-EP_FIT <- EP_COVEFF_OK <- EP_FOREST_REASON <- list()
+EP_FIT <- EP_COVEFF_OK <- EP_FOREST_REASON <- EP_FOREST_CONTRASTS <- list()
 
 RUN_EFFEC  <- TRUE    # exposure-efficacy: every endpoint in END_DEF the table carries
 RUN_SAFETY <- TRUE
@@ -143,7 +144,7 @@ COV_LABEL <- c(
   NEUTLOW    = "Baseline neutropenia",
   NPTRLINEG3 = ">= 3 prior lines",
   AGEGR1     = "Age group",
-  ECOGBL0    = "ECOG 0",
+  ECOGBL0    = "Baseline ECOG performance status",
   SEXF       = "Sex",
   RACE       = "Race",
   REGION     = "Region",
@@ -154,6 +155,8 @@ COV_LABEL <- c(
 )
 
 ALBUMIN_LLN <- NULL
+LDH_ULN <- NULL
+NEUT_LLN <- NULL
 
 COV_UNIT <- c(
   AGE      = "years",
@@ -174,6 +177,7 @@ COV_LEVELS <- list(
   AGEGR1     = c("<65" = "< 65 years", ">=65" = ">= 65 years"),
   DISSTG     = c(I = "Stage I", II = "Stage II", III = "Stage III", IV = "Stage IV"),
   BRAINM     = c(No = "No", Yes = "Yes"),
+  ECOGBL0    = c("1" = "ECOG 0", "0" = "ECOG above 0"),
   LDHHI      = c(No = "No", Yes = "Yes"),
   NEUTLOW    = c(No = "No", Yes = "Yes"),
   NPTRLINEG3 = c(No = "No", Yes = "Yes")
@@ -186,8 +190,8 @@ COV_REF <- "modal"
 COV_DERIVE <- list(
   ECOGBL0    = function(d) as.integer(num(d$ECOGBL) == 0),
   NPTRLINEG3 = function(d) ifelse(num(d$NPTRLINE) >= 3, "Yes", "No"),
-  LDHHI      = function(d) ifelse(num(d$LDH) > 250, "Yes", "No"),
-  NEUTLOW    = function(d) ifelse(num(d$NEUT) < 1.5, "Yes", "No"),
+  LDHHI      = function(d) if(!is.null(LDH_ULN)) ifelse(num(d$LDH) > LDH_ULN, "Yes", "No") else rep(NA_character_, nrow(d)),
+  NEUTLOW    = function(d) if(!is.null(NEUT_LLN)) ifelse(num(d$NEUT) < NEUT_LLN, "Yes", "No") else rep(NA_character_, nrow(d)),
   SEXF       = function(d) as.character(d$SEX),
   DOSEF      = function(d) factor(as.character(d$DOSE))
 )
@@ -200,7 +204,17 @@ CONFIG <- Sys.getenv("PMX_CONFIG","")
 .intake_helper <- file.path(dirname(.cpu_path),"..","analyses_template","tools","covariate_intake.R")
 if(!file.exists(.intake_helper)) stop("PMX_COVARIATE_TOOLKIT_REQUIRED: analyses_template/tools/covariate_intake.R is missing")
 source(.intake_helper)
+.default_ecog_derive <- COV_DERIVE$ECOGBL0
+.default_ecog_labels <- COV_LEVELS$ECOGBL0
 .covariate_review <- pmx_covariate_intake(CONFIG,"er")
+SCM_MAX_RSE <- pmx_covariate_rse_limit(get0("SCM_MAX_RSE",ifnotfound=100))
+if(is.null(COV_LEVELS$ECOGBL0) && is.function(COV_DERIVE$ECOGBL0) &&
+   identical(body(COV_DERIVE$ECOGBL0), body(.default_ecog_derive)))
+  COV_LEVELS$ECOGBL0 <- .default_ecog_labels
+for(cutoff in list(LDH_ULN=LDH_ULN, NEUT_LLN=NEUT_LLN)) {
+  if(!is.null(cutoff) && (!is.numeric(cutoff) || length(cutoff)!=1L || !is.finite(cutoff) || cutoff<=0))
+    stop("ER_LAB_REFERENCE_INVALID: use a positive numeric study laboratory reference")
+}
 ALL_COV <- unique(c(CON_COV,CAT_COV))
 if (!is.character(SAFETY_MODEL_ENDPOINTS) || anyNA(SAFETY_MODEL_ENDPOINTS))
   stop("SAFETY_MODEL_ENDPOINTS must be a character vector")
@@ -688,9 +702,10 @@ plot.logi <- function(dat, expo_par = PK_EXPO, x_lab = PK_EXPO_LAB,
     theme_bw()
   if (logpk) p_bottom <- p_bottom + scale_y_log10(labels = scales::label_number())
 
-  plot_grid(p_top + theme(axis.title.x = element_blank(), axis.text.x = element_blank(),
+  panel_margin <- theme(plot.margin=margin(8,12,8,12))
+  plot_grid(p_top + panel_margin + theme(axis.title.x = element_blank(), axis.text.x = element_blank(),
                           axis.ticks.x = element_blank()),
-            p_bottom, align = "v", ncol = 1, rel_heights = c(2.4, 1))
+            p_bottom + panel_margin, align = "v", axis = "lr", ncol = 1, rel_heights = c(2.2, 1))
 }
 
 km.plot <- function(dat, pkvar = PK_EXPO_EOT, timevar = "DORMIN", evvar = "DOREVT",
@@ -789,6 +804,7 @@ er_covariate_method <- function() {
   c(if(length(candidates)) paste0("Configured screening candidates were ", paste(labels, collapse=", "), ".")
     else "The analysis specified no covariate screening candidates.",
     if(length(candidates)) "Each evaluable candidate was compared with its exposure-only model on matching records. BIC guided selection.",
+    if(length(candidates)) sprintf("Estimated covariate coefficients required a relative standard error of %g%% or less for retention.",SCM_MAX_RSE),
     if(length(candidates) && !is.na(SCREEN_P)) paste0("Screening additionally required p < ",SCREEN_P,"."),
     if(isTRUE(RUN_SAFETY) && length(SAFETY_MODEL_ENDPOINTS))
       paste0("For designated binary safety endpoints, exposure was retained during forward addition and backward elimination. Nested models were compared on matching records using BIC",
@@ -817,6 +833,7 @@ screen_model <- function(df, fitter, expo = EXPO2, covariates = all_cov_of(df)) 
     e$REFERENCE_BIC <- BIC(same_base)
     e$N_ANALYSED <- nrow(mf)
     e$covariate <- v
+    e$Precision <- pmx_rse_issue(pmx_regression_covariate_rse(f,v),SCM_MAX_RSE)
     e$Comparison <- if(v %in% CAT_COV) vapply(rownames(e),function(term) cat_effect_label(df,v,cat_level_of_term(df,v,term),fit=f),"") else "continuous"
     e
   })
@@ -828,13 +845,21 @@ screen_model <- function(df, fitter, expo = EXPO2, covariates = all_cov_of(df)) 
   univ$BIC <- univ$BIC
   univ <- univ %>%
     mutate(DELTA_BIC = round(BIC - REFERENCE_BIC, 1),
-           Retained = ifelse(BIC < REFERENCE_BIC &
+           Retained = ifelse(BIC < REFERENCE_BIC & !nzchar(Precision) &
                                (is.na(SCREEN_P) | p < SCREEN_P), "Yes", "No")) %>%
     # Order by selection and change in BIC
     arrange(desc(Retained == "Yes"), DELTA_BIC, BIC, covariate)
   kept <- univ$covariate[univ$Retained == "Yes"]
   kept <- unique(kept)
-  full_fit <- if(length(kept)) fitter(paste(c(expo, kept), collapse = " + ")) else base_fit
+  repeat {
+    full_fit <- if(length(kept)) fitter(paste(c(expo,kept),collapse=" + ")) else base_fit
+    rse <- pmx_regression_covariate_rse(full_fit,kept)
+    removed <- pmx_rse_worst(rse,SCM_MAX_RSE)
+    if(!length(removed)) break
+    univ$Precision[univ$covariate==removed] <- pmx_rse_issue(rse[removed],SCM_MAX_RSE)
+    univ$Retained[univ$covariate==removed] <- "No"
+    kept <- setdiff(kept,removed)
+  }
   if(inherits(full_fit,"glm") && !isTRUE(full_fit$converged)) stop("Final regression did not converge")
   if(any(!is.finite(coef(full_fit)))) stop("Final regression has nonfinite/aliased coefficients")
   list(base = base_fit, univ = univ, full = full_fit, retained = kept,failed=unique(failed),assessment=if(length(failed)) "partial" else "complete")
@@ -894,8 +919,14 @@ er_safety_scm <- function(df, fitter, expo = EXPO2, covariates = all_cov_of(df))
       p_pass <- if(direction=="Forward") rows$P < SCREEN_P else rows$P >= SCREEN_P
       pass <- pass & !is.na(rows$P) & p_pass
     }
-    winner <- which(pass)[which.min(rows$Delta_BIC[pass])]
-    if(length(winner)) rows$Selected[winner] <- TRUE
+    winner <- integer()
+    eligible <- which(pass)
+    for(i in eligible[order(rows$Delta_BIC[eligible])]) {
+      terms <- if(direction=="Forward") c(retained,candidates[i]) else setdiff(retained,candidates[i])
+      problem <- pmx_rse_issue(pmx_regression_covariate_rse(results[[i]]$fit,terms),SCM_MAX_RSE)
+      if(!nzchar(problem)) {winner <- i; rows$Selected[i] <- TRUE; break}
+      rows$Issue[i] <- problem
+    }
     trials[[length(trials)+1L]] <- rows
     if(!length(winner)) break
     v <- rows$Covariate[winner]
@@ -906,7 +937,8 @@ er_safety_scm <- function(df, fitter, expo = EXPO2, covariates = all_cov_of(df))
       retained <- setdiff(retained,v)
       candidate <- results[[winner]]$fit
       refreshed <- tryCatch(fit(retained),error=function(e) NULL)
-      final <- if(is.null(refreshed)) candidate else refreshed
+      final <- if(is.null(refreshed) || nzchar(pmx_rse_issue(
+        pmx_regression_covariate_rse(refreshed,retained),SCM_MAX_RSE))) candidate else refreshed
     }
   }
   list(base=base,full=final,univ=NULL,scm=do.call(rbind,trials),retained=retained,
@@ -935,9 +967,7 @@ er_format_coef <- function(x,digits=2) {
 }
 er_full_equals_base <- function(scr) {
   !is.null(scr) && !length(scr$retained) &&
-    identical(deparse(formula(scr$base)),deparse(formula(scr$full))) &&
-    identical(rownames(model.frame(scr$base)),rownames(model.frame(scr$full))) &&
-    isTRUE(all.equal(coef(scr$base),coef(scr$full),tolerance=1e-12))
+    pmx_regression_same_model(scr$base,scr$full)
 }
 er_result_placeholder <- function(ep,kind="graphical") paste0("[",
   if(kind=="graphical") "Exposure-response trend" else "Regression effects",
@@ -947,8 +977,8 @@ er_same_model_text <- function(scr) {
   if(length(scr$failed)) return(paste(er_assessment_text(scr),"The reported full model has the base structure."))
   has_screening <- nrow(scr$univ %||% scr$scm %||% data.frame()) > 0L
   if(!has_screening)
-    "No evaluable covariate-screening results were available. The full model is the same as the base model."
-  else "No covariates met the configured selection criteria. The full model is the same as the base model."
+    "No evaluable covariate-screening results were available. The base and final models share the same estimates."
+  else "No covariates met the configured selection criteria. The base and final models share the same estimates."
 }
 er_term_label <- function(x) {
   out <- as.character(x)
@@ -1003,10 +1033,10 @@ er_model_term_labels <- function(fit,var_meta=ep_var_meta()) {
   setNames(labels,terms)
 }
 
-model_out <- function(fit, se_col, effect = c("OR", "HR"), digits = 2) {
+model_out <- function(fit, se_col, effect = c("OR", "HR")) {
   effect <- match.arg(effect)
   est <- coef(fit); se <- summary(fit)$coefficients[,se_col]
-  format_coef <- function(x) er_format_coef(x,digits)
+  format_coef <- function(x) pmx_report_estimate(x,"NE")
   lb <- est-qnorm(0.975)*se; ub <- est+qnorm(0.975)*se
   tab <- data.frame(Parameter=unname(er_model_term_labels(fit)),Estimate=format_coef(est),
     `SE (RSE%)`=paste0(format_coef(se)," (",round(100*se/abs(est),1),")"),
@@ -1043,12 +1073,12 @@ covariate_summary <- function(screened, kind = c("Logistic", "Cox"), endpoint) {
     Endpoint  = endpoint,
     Model     = kind,
     Covariate = ifelse(u$Comparison=="continuous",u$covariate,paste(u$covariate,u$Comparison,sep="\n")),
-    Estimate  = er_format_coef(u$EST),
-    SE        = er_format_coef(u$SE),
-    `95% CI`  = paste0(er_format_coef(u$CI_LB), " to ", er_format_coef(u$CI_UB)),
+    Estimate  = pmx_report_estimate(u$EST,"NE"),
+    SE        = pmx_report_estimate(u$SE,"NE"),
+    `95% CI`  = paste0(pmx_report_estimate(u$CI_LB,"NE"), " to ", pmx_report_estimate(u$CI_UB,"NE")),
     `P value` = format.pval(u$p, digits = 2, eps = 0.001),
-    `Effect (95% CI)` = paste0(round(exp(u$EST), 2), " (", round(exp(u$CI_LB), 2),
-                               " - ", round(exp(u$CI_UB), 2), ")"),
+    `Effect (95% CI)` = paste0(pmx_report_estimate(exp(u$EST),"NE"), " (", pmx_report_estimate(exp(u$CI_LB),"NE"),
+                               " - ", pmx_report_estimate(exp(u$CI_UB),"NE"), ")"),
     `Delta BIC` = u$DELTA_BIC,
     Retained    = u$Retained,
     check.names = FALSE, stringsAsFactors = FALSE)
@@ -1197,11 +1227,12 @@ ep_caps <- function(ep) {
   model <- if(binary) "logistic regression" else "Cox regression"
   list(method=if(binary) "Logistic" else "Cox",
        xlab=if(binary) "Odds Ratio" else "Hazard Ratio",effect=if(binary) "OR" else "HR",
-       base=sprintf("Parameter estimates of %s %s base model",ep$label,model),
+       base=sprintf("Base model parameter estimates for %s %s",ep$label,model),
+       combined=sprintf("Base/Final model parameter estimates for %s %s",ep$label,model),
        univ=sprintf("%s for %s %s",
         if(isTRUE(ep$scm)) "Stepwise covariate model search" else "Univariable covariate screening",
         ep$label,model),
-       full=sprintf("Parameter estimates of %s %s full model",ep$label,model),
+       full=sprintf("Final model parameter estimates for %s %s",ep$label,model),
        forest=sprintf("Covariate effect plot of %s %s full model",ep$label,model),
        median=if(binary) NULL else sprintf("Median %s and 95%% CI by exposure quartile",ep$label))
 }
@@ -1280,8 +1311,8 @@ ep_univ_table <- function(ep,scr) {
     for(i in seq_len(nrow(group))) {
       comparison <- er_comparison_label(group$Comparison[i])
       rows[[length(rows)+1L]] <- data.frame(Covariate=if(categorical) paste0("\u00a0",comparison) else label,
-        Estimate=er_format_coef(group$EST[i]),
-        `95% CI`=paste(er_format_coef(group$CI_LB[i]),er_format_coef(group$CI_UB[i]),sep=" to "),
+        Estimate=pmx_report_estimate(group$EST[i],"NE"),
+        `95% CI`=paste(pmx_report_estimate(group$CI_LB[i],"NE"),pmx_report_estimate(group$CI_UB[i],"NE"),sep=" to "),
         BIC=if(!categorical && i==1L) formatC(group$BIC[i],digits=1,format="f") else "",
         `Delta BIC`=if(!categorical && i==1L) formatC(group$DELTA_BIC[i],digits=1,format="f") else "",
         Retained=if(!categorical && i==1L) if(variable %in% scr$retained) "Yes" else "No" else "",
@@ -1338,9 +1369,10 @@ ep_model_chunks <- function(ep,sec_model,cap_logistic=NULL) {
   if(!length(narrative)) return(character())
   L <- c(paste0("#### ",sec_model),"",as.vector(rbind(narrative,"")))
   if(is.null(ep$scr)) return(L)
+  base_caption <- if(er_full_equals_base(ep$scr)) "combined" else "base"
   L <- c(L,
     sprintf("```{r ep-%s-base, results='asis'}",k),
-    sprintf("print(er_kable(model_out(EP_FIT[['%s']]$scr$base,EP_FIT[['%s']]$se_col,EP_FIT[['%s']]$effect),caption=CAPS$base,table.attr='class=\"table model-parameters\"'))",k,k,k),"```","")
+    sprintf("print(er_kable(model_out(EP_FIT[['%s']]$scr$base,EP_FIT[['%s']]$se_col,EP_FIT[['%s']]$effect),caption=CAPS$%s,table.attr='class=\"table model-parameters\"'))",k,k,k,base_caption),"```","")
   if(!is.null(cap_logistic)) L <- c(L,
     sprintf("```{r ep-%s-logi, fig.width=7.2, fig.height=6.8, fig.cap=%s}",k,deparse(cap_logistic)),
     sprintf("plot.logi(EP_FIT[['%s']]$data,expo_par=PK_EXPO,x_lab=PK_EXPO_LAB,",k),
@@ -1374,7 +1406,7 @@ er_endpoint_report <- function(ep, fit, envir) {
   ce$EP_UNIV <- if(!is.null(fit$scr)) ep_univ_table(ep,fit$scr)
   ce$EP_COVEFF <- cv
   ce$EP_H <- if(ep$has_coveff) forest_height(cv) else 4.5
-  list(ep=ep,envir=ce,forest_reason=if(ep$has_coveff) "" else reason)
+  list(ep=ep,envir=ce,contrasts=cv,forest_reason=if(ep$has_coveff) "" else reason)
 }
 
 ```
@@ -1679,15 +1711,9 @@ if(length(albumin_note)) cat(albumin_note,"\n\n")
 
 ### 4.1.1 Patient Population For Exposure-Efficacy Analysis
 
-```{r pop-efficacy-results, echo=FALSE}
-cat("Endpoint-specific efficacy populations are defined by evaluable exposure and endpoint records.")
-```
 
 ### 4.1.2 Patient Population for Exposure-Safety Analysis
 
-```{r pop-safety-results, echo=FALSE}
-cat("Endpoint-specific safety populations are defined by evaluable exposure and event records.")
-```
 
 ## 4.2 Exposure Efficacy Analysis
 
@@ -1697,14 +1723,7 @@ ep_kind <- vapply(EPS, function(e) if (e$kind == "binary") "binary" else "time-t
                   character(1))
 if(!RUN_EFFEC) {
   cat("No exposure-efficacy analysis was performed.")
-} else cat(paste0("Exposure-efficacy analyses were performed for ",
-           paste(sprintf("%s (%s)", ep_labs, ep_kind), collapse = ", "),
-           " in the efficacy population, against ",
-           PK_EXPO, if(LOGPK) " (log-transformed). " else " (untransformed). ", "Each endpoint is analysed the same way: ",
-           "the observed event rate by exposure quartile, the individual ",
-           "exposure-response plot, and then the exposure-only model, the ",
-           "univariable covariate screening and the full model holding the ",
-           "retained covariates.\n"))
+ }
 ```
 
 ```{r efficacy-loop, eval=RUN_EFFEC, results="asis", echo=FALSE}
@@ -1723,6 +1742,7 @@ for (i in seq_along(EPS)) {
   report <- er_endpoint_report(ep,fit,environment())
   EP_COVEFF_OK[[key]] <- report$ep$has_coveff
   EP_FOREST_REASON[[key]] <- report$forest_reason
+  EP_FOREST_CONTRASTS[key] <- list(report$contrasts)
   cat(knitr::knit_child(text=ep_chunks(report$ep,i),quiet=TRUE,envir=report$envir),sep="\n")
 }
 ```
@@ -1879,6 +1899,7 @@ for (d in SAFETY_DEF) {
     report <- er_endpoint_report(ep,fit,environment())
     EP_COVEFF_OK[[ep$short]] <- report$ep$has_coveff
     EP_FOREST_REASON[[ep$short]] <- report$forest_reason
+    EP_FOREST_CONTRASTS[ep$short] <- list(report$contrasts)
     evidence <- SAFETY_EVIDENCE[[d$var]]
     evidence$model_state <- if(is.null(fit$scr)) "not_estimable" else "available"
     evidence$model_reason <- fit$regression_error
@@ -1977,6 +1998,7 @@ for(k in names(EP_FIT)) {
   x <- EP_FIT[[k]]; if(is.null(x$scr)) next
   fit <- x$scr$full; co <- summary(fit)$coefficients
   parameter_table <- model_out(fit,x$se_col,x$effect)
+  factor_columns <- names(Filter(is.factor,model.frame(fit)))
   models[[k]] <- list(endpoint=x$ep$label,kind=x$effect,exposure=EXPO2,
     term_labels=er_model_term_labels(fit),
     parameter_table=parameter_table,
@@ -1988,13 +2010,17 @@ for(k in names(EP_FIT)) {
     scm=x$scr$scm,
     full_equals_base=er_full_equals_base(x$scr),
     screening_evaluable=if(isTRUE(x$ep$scm)) sum(is.finite(x$scr$scm$Delta_BIC)) else nrow(x$scr$univ %||% data.frame()),
-    forest=list(state=if(isTRUE(EP_COVEFF_OK[[k]])) "available" else "not_estimable",reason=EP_FOREST_REASON[[k]]),
+    forest=list(state=if(isTRUE(EP_COVEFF_OK[[k]])) "available" else "not_estimable",reason=EP_FOREST_REASON[[k]],
+      contrasts=EP_FOREST_CONTRASTS[[k]]),
     n=nrow(model.frame(fit)),base_n=nrow(model.frame(x$scr$base)),retained=unique(x$scr$retained),formula=paste(deparse(formula(fit)),collapse=" "),
     base_formula=paste(deparse(formula(x$scr$base)),collapse=" "),
     base_estimates=data.frame(term=names(coef(x$scr$base)),estimate=as.numeric(coef(x$scr$base)),
       se=as.numeric(summary(x$scr$base)$coefficients[,x$se_col]),stringsAsFactors=FALSE),
     n_endpoint=x$n_total,n_events=x$n_events,event_definition=if(x$ep$kind=="binary") x$ep$col else x$ep$evvar,
-    categorical_contrasts=lapply(Filter(is.factor,model.frame(fit)),function(v) list(reference=levels(v)[1],levels=levels(v))),
+    categorical_contrasts=lapply(stats::setNames(factor_columns,factor_columns),function(variable) {
+      codes <- levels(model.frame(fit)[[variable]])
+      list(reference=codes[1],levels=codes,display=stats::setNames(cat_level_display(variable,codes),codes))
+    }),
     uncertainty=list(coefficient_scale=if(x$effect=="OR") "log odds" else "log hazard",rse="100 * SE / abs(coefficient)",confidence=.95))
 }
 report_sections <- list(
@@ -2008,9 +2034,7 @@ report_sections <- list(
   Software=paste0("Exposure-response analyses were conducted using R version ",getRversion(),"."),
   References=REPORT_REFERENCES)
 section_results <- list(
-  "4.1 Patient Population"=c("Patient characteristics are summarized in the baseline characteristics table; analysis populations are detailed in the disposition table.",albumin_note),
-  "4.1.1 Patient Population For Exposure-Efficacy Analysis"="Endpoint-specific efficacy populations use evaluable exposure and endpoint records.",
-  "4.1.2 Patient Population for Exposure-Safety Analysis"="Endpoint-specific safety populations use evaluable exposure and event records.")
+  "4.1 Patient Population"=c("Patient characteristics are summarized in the baseline characteristics table; analysis populations are detailed in the disposition table.",albumin_note))
 for(i in seq_along(EPS)) {
   ep <- EPS[[i]]; x <- EP_FIT[[ep$short]]
   if(is.null(x)) next

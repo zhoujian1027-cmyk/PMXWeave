@@ -7,6 +7,13 @@
 if(!length(.cpu_sources)) stop("PMX_CPU_TOOLKIT_REQUIRED: source stage_lib.R from its complete toolkit")
 source(file.path(dirname(tail(.cpu_sources,1L)),"..","cpu_budget.R"))
 pmx_cpu_setup(threads=1L)
+source(file.path(dirname(tail(.cpu_sources,1L)),"..","analysis_profiles.R"))
+
+pmx_stage_simulators <- function(fam) {
+  roles <- unlist(pmx_profile(fam)$simulation)
+  files <- list(sim="final_model.cpp",ebe=gpath("html",paste0(fam,"_ebe.cpp")))
+  files[roles]
+}
 
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
@@ -16,7 +23,7 @@ STAGE_TITLE <- c(s1 = "fit (fit + covariate search; no report concerns)",
                  s1c = "covariance (reuse selected fit; no SCM search)",
                  s2 = "freeze (freeze the fit the report stages read)",
                  s3 = "figures (diagnostics + extracted tables)",
-                 s4 = "html (knit the family report)",
+                 s4 = "html (knit the shared NLME report)",
                  s5 = "word (assemble the .docx)")
 
 STAGE_GROUP <- c(s1 = "html", s1c = "html", s2 = "html", s3 = "word", s4 = "html", s5 = "word")
@@ -218,10 +225,12 @@ pmx_covariance_state <- function(state,note="") {
 }
 
 stage_outputs <- function(stage, fam) switch(stage,
-  s1 = c(gpath("html",c(paste0(fam,"_scm_search_result.rds"),"table/_scm_summary.csv","table/_scm_runrecord.csv")),"final_model.ctl"),
-  s1c = gpath("html",c("table/tbl_10.csv","_nlmixr2_output.txt","_scm_final_result.rds","_scm_covariance_state.dcf")),
-  s2 = c(gpath("html",STAGE_ROOT,"s2",c("final.rds","selection.csv","final_fitted.ctl","simulators.dcf")),
-         "final_model.ctl","final_model.cpp",gpath("html",paste0(fam,"_ebe.cpp")),
+  s1 = gpath("html",paste0(fam,"_scm_search_result.rds")),
+  s1c = c(gpath("html",c("table/tbl_10.csv","table/_scm_summary.csv","table/_scm_runrecord.csv",
+    "_nlmixr2_output.txt","_scm_final_result.rds","_scm_covariance_state.dcf")),"final_model.ctl"),
+  s2 = c(gpath("html",STAGE_ROOT,"s2",c("final.rds","selection.csv","final_fitted.ctl")),
+         if(length(pmx_stage_simulators(fam))) gpath("html",STAGE_ROOT,"s2","simulators.dcf"),
+         "final_model.ctl",unlist(pmx_stage_simulators(fam),use.names=FALSE),
          gpath("html",paste0(fam,c("_estimates.zip","_scm_final.zip")))),
   s3 = {
     figdir <- gpath("word", "figure")
@@ -232,24 +241,26 @@ stage_outputs <- function(stage, fam) switch(stage,
       gpath("word","table",intersect(c("_scm_summary.csv","_scm_runrecord.csv"),list.files(abs_root(gpath("word","table"))))),
       gpath("word","table",list.files(abs_root(gpath("word","table")),pattern="^html_tbl_.*[.]csv$")))
   },
-  s4 = c(paste0(fam, "_report.html"),
+  s4 = c(pmx_fit_report_file(fam,"html"),
+    if(fam=="nlme") gpath("html","table/_dose_group_prediction_evidence.csv"),
     if(file.exists(abs_root(gpath("html","table/_simulator_validation.json")))) gpath("html","table/_simulator_validation.json")),
-  s5 = paste0(fam, "_report.docx"),
+  s5 = pmx_fit_report_file(fam,"docx"),
   character(0))
 
 stage_inputs_data <- function(stage, fam) switch(stage,
   s1 = c(Sys.getenv("PMX_DATA",paste0(fam,"_data.csv")),"base_model.ctl",
+         if(fam=="nlme") intersect(c("pk_stage.ctl","sequential_response.ctl"),list.files(abs_root("."))),
          if(file.exists(abs_root("covariates.csv"))) "covariates.csv" else character(0),
          if(file.exists(abs_root("pmx_config.R"))) "pmx_config.R" else character(0),
          if(file.exists(abs_root("base_selection.dcf"))) "base_selection.dcf" else character(0)),
   s1c = stage_outputs("s1",fam),
-  s2 = c(stage_outputs("s1", fam),stage_outputs("s1c",fam),"final_model.ctl"),
+  s2 = c(stage_outputs("s1",fam),stage_outputs("s1c",fam)),
   s3 = c(stage_outputs("s2",fam),stage_outputs("s4",fam)),
   s4 = c(if(file.exists(abs_root("data_spec.csv"))) "data_spec.csv" else character(),
-         Sys.getenv("PMX_DATA",paste0(fam,"_data.csv")),stage_outputs("s2",fam),gpath("html",paste0(fam,"_report.Rmd")),
+         Sys.getenv("PMX_DATA",paste0(fam,"_data.csv")),stage_outputs("s2",fam),gpath("html",pmx_fit_report_template(fam)),
          if(file.exists(abs_root("pmx_config.R"))) "pmx_config.R" else character(),
          if(file.exists(abs_root("report_metadata.dcf"))) "report_metadata.dcf" else character(),
-         "final_model.cpp",gpath("html",paste0(fam,"_ebe.cpp"))),
+         unlist(pmx_stage_simulators(fam),use.names=FALSE)),
   s5 = c(stage_outputs("s3", fam),stage_outputs("s2",fam), "final_model.ctl",
          gpath("html", "_nlmixr2_output.txt"),
          intersect(c("data_spec.csv","report_metadata.dcf","report_narrative.json","report_section_leads.R"),list.files(abs_root(".")))),
@@ -261,6 +272,17 @@ stage_ins_abs  <- function(stage, fam) abs_root(stage_inputs(stage, fam))
 stage_contract <- function(stage) paste(Sys.getenv(c("PMX_DATA","PMX_EST","PMX_ENDPOINT","PMX_DVID","PMX_RESID_INIT","PMX_CMT_OBS","SCM_CRITERION","SCM_P_FWD","SCM_P_BCK","PMX_EXPOSURE_LABEL",
   if(stage!="s1") c("PMX_COV_METHOD","PMX_COV_FALLBACK","PMX_COV_BASE"),
   if(stage %in% c("s4","s3","s5")) c("PMX_SIM_CHECK_RTOL","PMX_SIM_CHECK_ATOL","PMX_SIM_CHECK_REASON","PMX_SIM_CHECK_APPROVED"))),collapse="|")
+pmx_stage_transition <- function(stage,fam) {
+  if(!stage %in% c("s1","s1c")) return(list())
+  here <- if(exists(".here",inherits=TRUE)) get(".here",inherits=TRUE) else Sys.getenv("STAGES_DIR","")
+  toolkit <- normalizePath(file.path(here,"..",".."),mustWork=TRUE)
+  migration <- file.path(toolkit,"word-report","fit_stage_transition.json")
+  if(!file.exists(migration)) return(list())
+  map <- jsonlite::fromJSON(migration,simplifyVector=FALSE)
+  names(map) <- rel_root(file.path(toolkit,names(map)))
+  map
+}
+
 stage_current <- function(stage,fam) {
   if(!stage_done(stage)) return(FALSE)
   m <- manifest_read(stage); if(is.null(m)) return(FALSE)
@@ -268,11 +290,34 @@ stage_current <- function(stage,fam) {
   contract <- grep("^# contract\t",meta,value=TRUE)
   if(length(contract)!=1L || sub("^# contract\t","",contract)!=stage_contract(stage)) return(FALSE)
   expected <- unique(stage_inputs(stage,fam))
-  if(!setequal(m$path[m$kind=="in"],rel_root(abs_root(expected)))) return(FALSE)
+  expected <- rel_root(abs_root(expected))
+  recorded <- m$path[m$kind=="in"]
+  added <- setdiff(expected,recorded)
+  removed <- setdiff(recorded,expected)
   if(anyNA(m$md5)) return(FALSE)
+  if(stage %in% c("s4","s5") &&
+      !stage_outputs(stage,fam)[1L] %in% m$path[m$kind=="out"]) return(FALSE)
+  transition <- pmx_stage_transition(stage,fam)
+  if(length(added) || length(removed)) {
+    if(!length(transition)) return(FALSE)
+    checksum <- function(p) unname(tools::md5sum(abs_root(p)))
+    for(p in added) {
+      entry <- transition[[p]]
+      if(is.null(entry) || !is.null(entry$old) || !identical(checksum(p),entry$current)) return(FALSE)
+    }
+    for(p in removed) {
+      entry <- transition[[p]]
+      if(is.null(entry) || !is.null(entry$current) || file.exists(abs_root(p))) return(FALSE)
+    }
+  }
   for(i in seq_len(nrow(m))) {
     p <- abs_root(m$path[i])
-    if(!file.exists(p) || !identical(as.character(file_md5(p)),as.character(m$md5[i]))) return(FALSE)
+    live <- if(file.exists(p)) as.character(file_md5(p)) else NULL
+    if(identical(live,as.character(m$md5[i]))) next
+    transition_entry <- transition[[m$path[i]]]
+    if(m$kind[i]!="in" || is.null(transition_entry) ||
+       !as.character(m$md5[i]) %in% c(transition_entry$old,unlist(transition_entry$previous)) ||
+       !identical(transition_entry$current,live)) return(FALSE)
   }
   TRUE
 }
@@ -282,13 +327,13 @@ stage_code_inputs <- function(stage) {
   here <- normalizePath(here,mustWork=FALSE)
   common <- c(file.path(here,"stage_lib.R"),file.path(here,"run_stages.R"),file.path(here,paste0(stage,"_",c(s1="fit",s1c="covariance",s2="freeze",s3="figures",s4="html",s5="word")[[stage]],".R")))
   extra <- switch(stage,
-    s1=c(file.path(wr,"run_pipeline.R"),list.files(file.path(wr,"family"),pattern="_model[.]R$",full.names=TRUE),file.path(wr,"..","analyses_template","tools",c("model_contract.R","data_filters.R","covariate_intake.R","screen_fit_identity.R"))),
-    s1c=c(file.path(wr,"run_pipeline.R"),list.files(file.path(wr,"family"),pattern="_model[.]R$",full.names=TRUE),file.path(wr,"..","analyses_template","tools","model_contract.R"),file.path(wr,"..","analyses_template","tools",c("data_filters.R","screen_fit_identity.R"))),
+    s1=c(file.path(wr,"run_pipeline.R"),file.path(wr,"..","analyses_template","tools",c("model_contract.R","data_filters.R","covariate_intake.R","screen_fit_identity.R","sequential_pk.R"))),
+    s1c=c(file.path(wr,"run_pipeline.R"),file.path(wr,"..","analyses_template","tools","model_contract.R"),file.path(wr,"..","analyses_template","tools",c("data_filters.R","screen_fit_identity.R"))),
     s2=file.path(wr,"..","analyses_template","tools",c("model_contract.R","simulator_contract.R")),
-    s3=file.path(wr,c("extract_figures.R","extract_tables.R")),
-    s4=c(file.path(wr,"pkpd_report_contract.R"),file.path(wr,"ppk_report_support.R")),
-    s5=c(file.path(wr,c("report_generator.R","apply_reference.py","result_narrative.R")),list.files(file.path(wr,"family"),pattern="[.]R$",full.names=TRUE),list.files(wr,pattern="[.]docx$",full.names=TRUE)),character(0))
-  normalizePath(unique(c(common,extra)),mustWork=FALSE)
+    s3=file.path(wr,c("extract_figures.R","extract_tables.R","html_references.R")),
+    s4=c(file.path(wr,c("pkpd_report_contract.R","ppk_report_support.R","generic_report.R","nlme_diagnostics.R","model_diagram.R","result_narrative.R","html_references.R")),file.path(wr,"..","analyses_template","_shared","report_aug.R")),
+    s5=c(file.path(wr,c("report_generator.R","apply_reference.py","result_narrative.R","ppk_report_support.R","nlme_diagnostics.R")),file.path(wr,"..","analyses_template","_shared","report_aug.R"),list.files(file.path(wr,"family"),pattern="[.]R$",full.names=TRUE),list.files(wr,pattern="[.]docx$",full.names=TRUE)),character(0))
+  normalizePath(unique(c(common,extra,file.path(wr,c("analysis_profiles.R","analysis_profiles.json")))),mustWork=FALSE)
 }
 
 stage_inputs <- function(stage,fam) {

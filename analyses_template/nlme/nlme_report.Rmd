@@ -1,0 +1,227 @@
+---
+title: "Nonlinear Mixed-Effects Analysis Report"
+output:
+  html_document:
+    self_contained: true
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=FALSE,message=FALSE,warning=FALSE,error=FALSE)
+suppressPackageStartupMessages(library(nlmixr2))
+wr <- dirname(Sys.getenv("STAGES_DIR"))
+source(file.path(wr,"analysis_profiles.R"))
+source(file.path(wr,"..","analyses_template","tools","model_contract.R"))
+source(file.path(wr,"ppk_report_support.R"))
+source(file.path(wr,"result_narrative.R"))
+source(file.path(wr,"generic_report.R"))
+source(file.path(wr,"..","analyses_template","_shared","report_aug.R"))
+source(file.path(wr,"model_diagram.R"))
+source(file.path(wr,"nlme_diagnostics.R"))
+input <- Sys.getenv("PMX_DATA")
+type <- "nlme"
+family <- Sys.getenv("PMX_REPORT_PROFILE",type)
+bundle <- pmx_result_bundle(getwd(),family,input)
+result <- bundle$result
+if(is.null(result$data_spec)) result$data_spec <- pmx_fit_metadata()$spec
+cfg <- new.env(parent=environment())
+sys.source("pmx_config.R",cfg)
+records <- pmx_nlme_observations(result,cfg)
+observed <- pmx_nlme_subject_fields(input,records$observed)
+selector <- records$selector
+endpoints <- records$endpoints
+endpoints <- endpoints[order(endpoints$role!="concentration",method="radix"),,drop=FALSE]
+fit_time_label <- pmx_fit_time_label(result$data_spec)
+meta_path <- "report_metadata.dcf"
+metadata <- if(file.exists(meta_path)) as.list(read.dcf(meta_path)[1,]) else list()
+data_text <- pmx_fit_data_sections(input,result,type,metadata,endpoints$label)
+report_text <- c(data_text,pmx_fit_method_sections(result,type,endpoints))
+report_text[["Appendix B: Data exclusions"]] <- attr(data_text,"exclusions")
+prose <- pmx_study_prose(getwd(),bundle)
+report_text[["4.1 Software and strategy"]] <- c(report_text[["4.1 Software and strategy"]],prose$Methods)
+report_text[["4.3.2 Final model development"]] <- c(report_text[["4.3.2 Final model development"]],prose$CovariateAnalysis)
+section <- function(key) {
+  name <- pmx_generic_section(type,key)
+  pmx_generic_text(c(report_text[[name]],prose$SectionResults[[name]]))
+}
+
+diagnostic_notes <- list()
+attempt <- function(item,code) {
+  tryCatch(force(code),error=function(e) {
+    diagnostic_notes[[length(diagnostic_notes)+1L]] <<- data.frame(Diagnostic=item,Detail=conditionMessage(e))
+    NULL
+  })
+}
+vpc_count <- cfg$VPC_NSIM
+if(is.null(vpc_count)) vpc_count <- 200L
+if(!is.numeric(vpc_count) || length(vpc_count)!=1L || !is.finite(vpc_count) ||
+   vpc_count!=floor(vpc_count) || (vpc_count!=0L && vpc_count<10L)) stop("VPC_NSIM must be 0 or an integer of at least 10")
+if(vpc_count>0L)
+  report_text[["4.4.2 VPC and pcVPC"]] <- c(report_text[["4.4.2 VPC and pcVPC"]],
+    sprintf("Predictive checks used %d replicates of the frozen study design and displayed the 5th, 50th and 95th percentiles.",vpc_count))
+vpc_bins <- cfg$NLME_VPC_BINS
+if(!is.null(vpc_bins) && (!is.numeric(vpc_bins) || length(vpc_bins)!=1L || !is.finite(vpc_bins) ||
+   vpc_bins!=floor(vpc_bins) || vpc_bins<2L)) stop("NLME_VPC_BINS must be an integer of at least 2")
+draw <- function(entries) {
+  for(x in entries) pmx_generic_plot(x$plot,x$caption,height=if(is.null(x$height)) 4.5 else x$height)
+}
+
+
+```
+
+```{r report, results='asis'}
+for(key in c("summary","introduction","objectives","sources","studies","dataset","assay",
+             "assembly","handling","blq","errors","outliers","baseline_response","missing","methods","estimation",
+             "exploratory","development","base_development","final_development","evaluation","gof_methods",
+             "vpc_methods","shrinkage","results","data")) section(key)
+pmx_generic_table(attr(data_text,"summary"),"Dataset Summary")
+samples <- pmx_generic_sample_summary(observed,selector,endpoints,by_dose=TRUE)
+if(is.null(samples)) samples <- pmx_generic_sample_summary(observed,selector,endpoints)
+pmx_generic_table(samples,if("Dose" %in% names(samples)) "Observed samples per subject by dose group and endpoint" else
+  "Observed samples per subject by endpoint")
+baseline <- pmx_generic_baseline_summary(observed,result$data_spec)
+if(!is.null(baseline)) pmx_fit_characteristics_kable(baseline)
+for(i in seq_len(nrow(endpoints))) {
+  ep <- endpoints[i,]
+  d <- pmx_nlme_display(observed,selector,ep)
+  draw(pmx_nlme_observed_plots(d,ep,fit_time_label))
+}
+section("base")
+base_path <- if(identical(result$estimation$mode,"sequential_pk")) pmx_input("_sequential_base.ctl") else "base_model.ctl"
+parameter_tables <- pmx_fit_report_tables(result)
+structure <- attempt("Base model structure",pmx_nlme_diagram(base_path,cfg,endpoints,
+  file.path(wr,"..","analyses_template","diagrams")))
+if(!is.null(structure)) {
+  pmx_generic_image(structure$png,"Base model structure")
+} else {
+  pmx_generic_text("The full control stream is provided in Appendix D.")
+}
+pmx_generic_text(parameter_tables$base_note)
+pmx_fit_emit_tables(parameter_tables$base)
+section("selection")
+pmx_generic_text(if(length(result$chosen)) paste("Retained model terms:",paste(result$chosen,collapse=", ")) else "No new covariate effects were retained.")
+section("final")
+pmx_generic_text(parameter_tables$final_note)
+pmx_fit_emit_tables(parameter_tables$final)
+section("diagnostics")
+sim <- if(vpc_count>0L) attempt("Visual predictive checks",pmx_nlme_vpc_sim(result,records,vpc_count,666666L)) else NULL
+if(!is.null(sim)) {
+  for(w in attr(sim,"warnings")) diagnostic_notes[[length(diagnostic_notes)+1L]] <- data.frame(Diagnostic="VPC solver",Detail=w)
+}
+if(vpc_count==0L) diagnostic_notes[[length(diagnostic_notes)+1L]] <- data.frame(
+  Diagnostic="Visual predictive checks",Detail="Disabled in the study configuration.")
+for(i in seq_len(nrow(endpoints))) {
+  ep <- endpoints[i,]
+  d <- pmx_nlme_display(observed,selector,ep)
+  plots <- pmx_fit_gof_plots(d,endpoint=ep$index,role=ep$label,ylab=ep$axis,endpoint_column=selector,time_label=fit_time_label)
+  if(length(plots)) pmx_generic_plot(cowplot::plot_grid(plotlist=plots,ncol=2,align="hv",axis="tblr"),
+    paste("Observed versus predicted:",ep$label),height=if(length(plots)>2L) 7.2 else 4.2)
+  res <- pmx_fit_residual_plots(observed,endpoint=ep$index,role=ep$label,ylab=ep$axis,endpoint_column=selector,time_label=fit_time_label)
+  if(length(res)) pmx_generic_plot(cowplot::plot_grid(plotlist=res,ncol=2,align="hv",axis="tblr"),paste(ep$label,"CWRES diagnostics versus population prediction and time"))
+  else diagnostic_notes[[length(diagnostic_notes)+1L]] <- data.frame(Diagnostic=paste(ep$label,"CWRES"),Detail="Native CWRES were unavailable.")
+  if(!is.null(sim)) {
+    vpc <- attempt(paste(ep$label,"VPC"),pmx_nlme_vpc_plots(d,sim,ep,fit_time_label,vpc_bins))
+    draw(vpc)
+    pc_note <- attr(vpc,"pcvpc_note")
+    if(!is.null(pc_note)) pmx_generic_text(paste0(ep$label,": ",pc_note))
+  }
+  draw(pmx_nlme_individual_plot(d,ep,fit_time_label))
+}
+ebe <- pmx_nlme_ebe_plot(result$final)
+if(!is.null(ebe)) pmx_generic_plot(ebe,"Distributions of EBEs")
+profiles <- attempt("Recorded-regimen predictions",pmx_nlme_profiles(result,records,cfg))
+response_result <- result
+response_result$response_trajectories <- profiles$trajectories
+if(is.function(cfg$NLME_REPORT_PLOTS)) {
+  extra <- cfg$NLME_REPORT_PLOTS(response_result,observed)
+  if(!is.list(extra)) stop("NLME_REPORT_PLOTS must return a list of plot/caption entries")
+  for(x in extra)
+    if(!is.list(x) || !inherits(x$plot,"ggplot") || !is.character(x$caption) ||
+       length(x$caption)!=1L || is.na(x$caption) || !nzchar(x$caption))
+      stop("NLME_REPORT_PLOTS entry needs a ggplot and a caption")
+  draw(extra)
+} else if(!is.null(cfg$NLME_REPORT_PLOTS)) stop("NLME_REPORT_PLOTS must be a function")
+pmx_generic_table(do.call(rbind,diagnostic_notes),"Diagnostic availability and simulation warnings")
+
+section("exposure")
+if(any(!is.na(endpoints$efficacy_time)) && is.null(profiles$trajectories))
+  stop("Configured efficacy trajectories could not be generated")
+if(!is.null(profiles$values) || !is.null(profiles$trajectories)) {
+  landmark <- any(!is.na(endpoints$efficacy_time))
+  pmx_generic_text(paste("The frozen final model and subject-specific EBEs were used to predict responses under each recorded regimen.",
+    if(any(endpoints$role=="concentration"))
+      sprintf("Exposure summaries use a common window of %s study time units from first dose. Clast is the predicted concentration at the end of the window.",format(profiles$window,digits=5))))
+  efficacy_plots <- pmx_nlme_efficacy_plots(profiles,observed,endpoints,fit_time_label)
+  if(length(efficacy_plots)) {
+    pmx_generic_text("The line and ribbon show the median and interquartile range of individual predictions over observed follow-up.")
+    if(landmark)
+      pmx_generic_text(paste("The vertical line marks the comparison time. The comparison includes subjects with a baseline and follow-up through that time.",
+        "For a baseline ratio, 1 indicates no change and values below 1 indicate a decrease. A ratio of 0.1 is a 90% decrease.",
+        "Percentage changes reported in the text are calculated as 100 × (ratio − 1)."))
+    draw(efficacy_plots)
+  }
+  exposure_plots <- pmx_nlme_exposure_plots(profiles,observed,endpoints,result$data_spec)
+  grouping <- vapply(exposure_plots,function(x) x$variable,"")
+  for(v in unique(grouping)) {
+    idx <- which(grouping==v)
+    title <- paste0("5.6.",match(v,unique(grouping))," ",exposure_plots[[idx[1L]]]$label)
+    pmx_generic_heading(list(h=3L,t=title,id=paste0("pmx-section-exposure-",tolower(v))))
+    pmx_generic_text(prose$SectionResults[[title]])
+    draw(exposure_plots[idx])
+  }
+} else pmx_generic_text("Recorded-regimen predictions were unavailable with the fitted model and study event records.")
+if(!is.null(profiles$unavailable)) {
+  audit <- stats::aggregate(ID~Reason,profiles$unavailable,function(x) length(unique(x)))
+  names(audit)[names(audit)=="ID"] <- "Subjects"
+  pmx_generic_table(audit,"Recorded-regimen prediction exclusions")
+} else if(is.null(profiles)) {
+  pmx_generic_table(tail(do.call(rbind,diagnostic_notes),1),"Recorded-regimen prediction availability")
+}
+
+evidence_dir <- if(Sys.getenv("PMX_LAYOUT")=="flat") "table" else file.path("02_html","table")
+dir.create(evidence_dir,recursive=TRUE,showWarnings=FALSE)
+dose_evidence <- if(exists("exposure_plots",inherits=FALSE)) do.call(rbind,lapply(exposure_plots,function(x) x$dose_evidence)) else NULL
+if(is.null(dose_evidence)) dose_evidence <- data.frame(Endpoint=character(),Group=character(),Metric=character(),Unit=character(),
+  Window=numeric(),Subjects=integer(),Median=numeric(),Q1=numeric(),Q3=numeric())
+dose_evidence$Time <- rep(fit_time_label,nrow(dose_evidence))
+write.csv(dose_evidence,file.path(evidence_dir,"_dose_group_prediction_evidence.csv"),row.names=FALSE)
+
+section("derived")
+auc <- pmx_nlme_dose_auc(profiles,observed,endpoints)
+draw(auc)
+binding <- attempt("Binding-derived predictions",pmx_nlme_binding(result,cfg,endpoints))
+pmx_generic_table(binding$table,"Model-derived binding and turnover quantities")
+if(!is.null(binding$occupancy)) {
+  ep <- binding$occupancy$endpoint
+  d <- pmx_nlme_display(observed,selector,ep)
+  d <- d[is.finite(d$PRED) & d$PRED>=0,,drop=FALSE]
+  if(nrow(d)) {
+    d$DV <- 100*d$PRED/(binding$occupancy$k+d$PRED)
+    ep$axis <- "Predicted target occupancy (%)"
+    plots <- pmx_nlme_observed_plots(d,ep,fit_time_label)
+    if(length(plots)) pmx_generic_plot(plots[[1L]]$plot,
+      paste("Predicted target occupancy from population",ep$label))
+  }
+}
+if(!is.null(cfg$NLME_REPORT_TABLES)) {
+  if(!is.function(cfg$NLME_REPORT_TABLES)) stop("NLME_REPORT_TABLES must be a function")
+  extra <- cfg$NLME_REPORT_TABLES(response_result,observed)
+  if(!is.list(extra) || (length(extra) && (is.null(names(extra)) || anyNA(names(extra)) ||
+     any(!nzchar(names(extra))) || !all(vapply(extra,is.data.frame,TRUE)))))
+    stop("NLME_REPORT_TABLES must return a named list of data frames")
+  for(caption in names(extra)) pmx_generic_table(extra[[caption]],caption)
+}
+if(!length(auc) && is.null(binding$table) && is.null(cfg$NLME_REPORT_TABLES))
+  pmx_generic_text("No model-derived quantities were identified for the available endpoint and dosing contract.")
+for(field in c("Discussion","Conclusion")) {
+  pmx_generic_section(type,tolower(field))
+  pmx_generic_text(prose[[field]])
+}
+for(key in c("references","plan","exclusions","run")) section(key)
+pmx_fit_scm_kable(result$rec)
+section("archive")
+section("control")
+cat("<pre>",htmltools::htmlEscape(paste(readLines("final_model.ctl",warn=FALSE),collapse="\n")),"</pre>\n\n",sep="")
+section("fit_output")
+cat("<pre>",htmltools::htmlEscape(paste(pmx_fit_output_text(result$final),collapse="\n")),"</pre>\n\n",sep="")
+```

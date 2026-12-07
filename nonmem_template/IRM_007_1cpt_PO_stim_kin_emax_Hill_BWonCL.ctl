@@ -1,4 +1,4 @@
-$PROBLEM Indirect Response (stim_kin, emax) 1-cpt PO | FOCE
+$PROBLEM Indirect Response (stim_kin, emax) 1-cpt PO | FOCE | response increases
 
 $INPUT ID TIME DV AMT EVID CMT MDV ADDL II RATE STUDYID BW SEX
 

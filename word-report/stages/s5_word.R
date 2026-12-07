@@ -23,11 +23,12 @@ stage_require("s5", "s3")
 cat("=== S5 word:", FAM, "in", getwd(), "===\n")
 stage_invalidate("s5")
 
-out <- paste0(FAM, "_report.docx")
+out <- pmx_fit_report_file(FAM,"docx")
+tmp_name <- pmx_fit_report_file(FAM,"tmp.docx")
 
 DIR  <- if (pmx_flat()) getwd() else pmx_root()
 args <- c(shQuote(file.path(WR, "report_generator.R")), shQuote(DIR),
-          "--family", FAM, "--out", paste0(FAM,"_report.tmp.docx"),
+          "--family", FAM, "--out", shQuote(tmp_name),
           "--ctl",shQuote(abs_root(gpath("html","artifacts","s2","final_fitted.ctl"))),
           "--data",shQuote(Sys.getenv("PMX_DATA",abs_root(paste0(FAM,"_data.csv")))))
 if (!pmx_flat()) args <- c(args,
@@ -38,7 +39,7 @@ if (NOFIG) args <- c(args, "--no-figures")
 status <- system2("Rscript", args)
 if (status != 0) stop("S5: report_generator.R exited ", status,
                       " - no docx written, gate NOT written", call. = FALSE)
-tmp <- file.path(DIR,paste0(FAM,"_report.tmp.docx"))
+tmp <- file.path(DIR,tmp_name)
 if (!file.exists(tmp)) stop("S5: the generator exited 0 but wrote no docx", call. = FALSE)
 if(!file.rename(tmp,abs_root(out))) stop("Cannot publish Word output")
 

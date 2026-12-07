@@ -107,8 +107,11 @@ for (i in seq_along(tabs)) {
   idx <- idx + 1L
   file <- sprintf("html_tbl_%02d.csv", idx)
   write.csv(df, file.path(OUTDIR, file), row.names = FALSE)
+  tag <- sub("(?s)^(<table[^>]*>).*","\\1",blk,perl=TRUE)
+  section_id <- regmatches(tag,regexec('data-pmx-section="([A-Za-z0-9_-]+)"',tag))[[1]]
   manifest <- rbind(manifest, data.frame(
     n = idx, html_index = i, file = file, caption = cap, section = section_at(tpos[i]),
+    section_id = if(length(section_id)) section_id[2L] else "",
     cols = nc, rows = nrow(df), bold_prefixes = as.character(bold_cells(if(length(body_blk)) body_blk else blk,names(df),drop_first=!length(body_blk))),
     check.names = FALSE, stringsAsFactors = FALSE))
 }

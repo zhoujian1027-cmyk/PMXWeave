@@ -1,3 +1,5 @@
+$PROB Indirect response | Emax inhibition of KOUT | response increases
+
 $PARAM TVKA = 1, TVCL = 5, TVV = 50, TVR0 = 10, TVKOUT = 0.1, TVIMAX = 0.8, TVIC50 = 10
 
 $CMT DEPOT CENTRAL RESPONSE

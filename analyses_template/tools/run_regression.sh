@@ -1,8 +1,17 @@
 #!/bin/sh
 set -u
-FAM=${1:-}; shift
-case "$FAM" in er) RMD=er_analysis.Rmd; HTML=er_analysis.html; LABEL=ER;; cqtc) RMD=cqtc_report.Rmd; HTML=cqtc_report.html; LABEL=CQTC;; *) exit 2;; esac
 HERE=$(cd "$(dirname "$0")" && pwd); WS=$(cd "$HERE/../.." && pwd); NODE=${NODE:-node}
+if PROFILE=$("$NODE" "$HERE/analysis_profiles.mjs" "${1:-}" regression 2>/dev/null); then
+  FAM=$1
+  shift
+else
+  FAM=regression
+  PROFILE=$("$NODE" "$HERE/analysis_profiles.mjs" "$FAM" regression) || exit 2
+fi
+TEMPLATE_REL=$(printf '%s\n' "$PROFILE" | cut -d ' ' -f 2)
+RMD=${TEMPLATE_REL##*/}
+HTML=$(printf '%s\n' "$PROFILE" | cut -d ' ' -f 3)
+LABEL=$(printf '%s\n' "$PROFILE" | cut -d ' ' -f 4)
 . "$HERE/queue_budget.sh" 2>/dev/null || true
 DIR=""; DATA=""; WORD=1; WORD_ONLY=0; RERUN=0; TEMPLATE=""; CONFIG=""; COLLECT=""; WANT_COLLECT=0; STATE=0; ASYNC=0
 for a in "$@"; do
@@ -45,12 +54,11 @@ mirror_for_id() {
   return 1
 }
 
-newest_complete_mirror() {
-  # The most recent staging mirror whose job actually finished (.run_complete is written by the job as
-  # its last act, so its presence means "this run produced its artifacts").
+newest_complete_render_mirror() {
   newest=""
   for m in "$DIR"/.pmx/run_${FAM}_*/; do
     [ -f "${m}.run_complete" ] || continue
+    grep -qx WORD_ONLY=1 "${m}.pmx_run_state" 2>/dev/null && continue
     if [ -z "$newest" ] || [ "$m" -nt "$newest" ]; then newest=$m; fi
   done
   [ -n "$newest" ] || return 1
@@ -120,10 +128,10 @@ state_report() {
       *)
         N_QUEUED=$((N_QUEUED+1))
         st=$(result_status "$RES_DIR/$mid.json")
-        # "Already published from this mirror" == the published HTML is not older than the mirror's.
-        # Without this test a collected run would read as UNPUBLISHED for the rest of the day and send
-        # the caller back to --collect for a report that is already in the analysis directory.
-        if [ -f "$m/$HTML" ] && [ -f "$D/${LABEL}_report.html" ] && [ ! "$m/$HTML" -nt "$D/${LABEL}_report.html" ]; then
+        if [ -f "$D/${LABEL}_report.html" ] &&
+           { [ "$stg" = published ] ||
+             { ! grep -qx WORD_ONLY=1 "$m/.pmx_run_state" &&
+               [ -f "$m/$HTML" ] && [ ! "$m/$HTML" -nt "$D/${LABEL}_report.html" ]; }; }; then
           state_detail 'RUN_MIRROR_COLLECTED %s id=%s status=%s and already published into %s (= IGNORE IT; swept by age).\n' "$m" "$mid" "$st" "$D"
           continue
         fi
@@ -154,6 +162,11 @@ EOF
     LEGACY_PROSE=$(sed -n 's/.*"prose": *{"state": *"\([^"]*\)".*/\1/p' "$STATE_MAN" 2>/dev/null | head -1)
     case "$LEGACY_PROSE" in absent) REPORT_STATE=needs_narrative;; stale|dropped) REPORT_STATE=review_required;; esac
   fi
+  if [ -f "$STATE_MAN" ] && [ "$REPORT_STATE" = needs_narrative ] &&
+     [ -f "$D/report_narrative.json" ] &&
+     "$NODE" "$HERE/check_narrative.mjs" "$D" --require-discussion-conclusion >/dev/null 2>&1; then
+    REPORT_STATE=needs_word_refresh
+  fi
   case "$BEST" in
     RUNNING)      printf 'RUN_STATE RUNNING id=%s mirror=%s\n' "$BEST_ID" "$BEST_DIR";;
     FAILED)       printf 'RUN_STATE FAILED id=%s mirror=%s\n' "$BEST_ID" "$BEST_DIR";;
@@ -164,6 +177,7 @@ EOF
       if [ -f "$STATE_MAN" ]; then
         case "$REPORT_STATE" in
           needs_narrative) printf 'RUN_STATE NARRATIVE_REQUIRED dir=%s analysis=complete\n' "$D";;
+          needs_word_refresh) printf 'RUN_STATE WORD_REFRESH_REQUIRED dir=%s analysis=complete\n' "$D";;
           review_required) printf 'RUN_STATE NARRATIVE_REVIEW_REQUIRED dir=%s analysis=complete\n' "$D";;
           needs_word_runtime) printf 'RUN_STATE WORD_RUNTIME_REQUIRED dir=%s analysis=complete\n' "$D";;
           *) printf 'RUN_STATE COMPLETE dir=%s\n' "$D";;
@@ -182,9 +196,10 @@ EOF
       if [ -f "$STATE_MAN" ]; then
         case "$REPORT_STATE" in
           needs_narrative) printf 'RUN_STATE_NEXT node "%s/report_narrative.mjs" "%s" --brief; author both sections, validate, then --word-only --async once.\n' "$HERE" "$D";;
+          needs_word_refresh) printf 'RUN_STATE_NEXT sh "%s/run_%s.sh" "%s" --word-only --async; collect the returned job.\n' "$HERE" "$FAM" "$D";;
           review_required) printf 'RUN_STATE_NEXT read %s and review current prose/evidence; do not repeat an unchanged job.\n' "$STATE_MAN";;
           needs_word_runtime) printf 'RUN_STATE_NEXT read %s; repair the Word runtime, preserve completed analysis.\n' "$STATE_MAN";;
-          *) printf 'RUN_STATE_NEXT STOP: the requested report is complete. Reply with deliverables and recorded warnings, then end this turn. No further file probes or submissions. Explicit user-requested document review is a separate goal.\n';;
+          *) printf 'RUN_STATE_NEXT This study is complete. Continue the next pending user-requested study. When all requested studies are accounted for, report deliverables and recorded warnings.\n';;
         esac
       else printf 'RUN_STATE_NEXT prepare missing study configuration once, then submit: sh "%s/run_%s.sh" "%s" --async\n' "$HERE" "$FAM" "$D"; fi;;
   esac
@@ -221,11 +236,13 @@ publish() {
   if [ -s "$MIR/.word_env_broken" ]; then
     WORD_ENV_BROKEN=1
     cat "$MIR/.word_env_broken" >&2
-    echo "${LABEL}_WORD_SKIPPED Word was not built: the worker image cannot load officer/ragg (line above). The HTML was rendered and IS being published. This is an image/system-library defect -- fix the image (see analyses_template/tools/preflight_word.sh), do NOT resubmit the analysis job; a resubmission changes nothing." >&2
+    echo "${LABEL}_WORD_SKIPPED Word was not built: the worker image cannot load officer/ragg (line above). Fix the image (see analyses_template/tools/preflight_word.sh) before refreshing Word." >&2
   fi
-  cp "$MIR/$HTML" "$DIR/${LABEL}_report.html" || exit 1
-  if [ "$WORD" = 1 ] && [ "$WORD_ENV_BROKEN" = 0 ] && [ -f "$MIR/${LABEL}_report.docx" ]; then
-    cp "$MIR/${LABEL}_report.docx" "$DIR/${LABEL}_report.docx" || exit 1
+  PUBLISHED_HTML="$DIR/${LABEL}_report.html"
+  HTML_PUBLICATION=reused
+  if [ "$WORD_ONLY" = 0 ] || [ ! -f "$PUBLISHED_HTML" ]; then
+    cp "$MIR/$HTML" "$PUBLISHED_HTML" || exit 1
+    HTML_PUBLICATION=published
   fi
   for d in figure table; do
     [ -d "$MIR/$d" ] || continue
@@ -257,7 +274,7 @@ publish() {
     if [ -n "$NARR_TOK" ] && [ "$NARR_TOK" != "NARRATIVE_OK" ]; then
       NARR_REASON=${NARR_TOK#NARRATIVE_}
       NARR_STATE=dropped
-      echo "${LABEL}_NARRATIVE_DROPPED ${LABEL}_report.docx was published WITHOUT the study prose: $NARR_TOK${NARR_FILE:+ $NARR_FILE}" >&2
+      echo "${LABEL}_NARRATIVE_DROPPED ${LABEL}_report.docx is a draft pending valid study prose: $NARR_TOK${NARR_FILE:+ $NARR_FILE}" >&2
       [ "$NARR_REASON" = STALE ] && echo "${LABEL}_NARRATIVE_STALE (kept for callers that grep the older token) report_narrative.json source_md5 != md5($RDS)" >&2
       case "$NARR_REASON" in
         STALE)
@@ -273,9 +290,20 @@ publish() {
           echo "  node $HERE/check_narrative.mjs $DIR" >&2;;
       esac
     elif [ ! -f "$MIR/report_narrative.json" ] && [ -f "$RDS" ]; then
-      echo "${LABEL}_NARRATIVE_ABSENT ${LABEL}_report.docx published without a staged report_narrative.json: it carries generated prose only" >&2
+      echo "${LABEL}_NARRATIVE_ABSENT ${LABEL}_report_draft.docx awaits Discussion and Conclusion" >&2
       echo "  next: write $DIR/report_narrative.json with \"source_md5\":\"$(rds_md5 "$RDS")\" ($RDS), then:" >&2
       echo "  sh $HERE/run_$FAM.sh $DIR --word-only" >&2
+    fi
+  fi
+  WORD_REPORT=""; WORD_DRAFT=""
+  if [ "$WORD" = 1 ] && [ "$WORD_ENV_BROKEN" = 0 ] && [ -f "$MIR/${LABEL}_report.docx" ]; then
+    if [ "$NARR_STATE" = ok ]; then
+      WORD_REPORT="$DIR/${LABEL}_report.docx"
+      cp "$MIR/${LABEL}_report.docx" "$WORD_REPORT" || exit 1
+      rm -f -- "$DIR/${LABEL}_report_draft.docx"
+    else
+      WORD_DRAFT="$DIR/${LABEL}_report_draft.docx"
+      cp "$MIR/${LABEL}_report.docx" "$WORD_DRAFT" || exit 1
     fi
   fi
   WARN_N=0; WARN_CLASS=none; WARN_SAMPLE=""
@@ -293,10 +321,10 @@ publish() {
   # `conclusion` is the line a model can read instead of re-deriving the state from five artifacts.
   STAGED_DATA=$(sed -n 's/^data=//p' "$MIR/.pmx_staged" 2>/dev/null | head -1)
   [ -n "$STAGED_DATA" ] || STAGED_DATA=$(basename "$DATA" 2>/dev/null || printf '')
-  CONC="run ok; ${LABEL}_report.html published"
+  CONC="run ok; ${LABEL}_report.html $HTML_PUBLICATION"
   if [ "$WORD_ENV_BROKEN" = 1 ]; then CONC="$CONC; Word NOT built (worker image cannot load officer/ragg)"
-  elif [ "$WORD_ONLY" = 1 ]; then CONC="$CONC; ${LABEL}_report.docx refreshed from the published HTML (no render, no refit)"
-  elif [ "$WORD" = 1 ] && [ -f "$DIR/${LABEL}_report.docx" ]; then CONC="$CONC; ${LABEL}_report.docx published"
+  elif [ -n "$WORD_DRAFT" ]; then CONC="$CONC; $(basename "$WORD_DRAFT") awaits approved narrative"
+  elif [ -n "$WORD_REPORT" ]; then CONC="$CONC; $(basename "$WORD_REPORT") published"
   fi
   case "$NARR_STATE" in
     stale)  CONC="$CONC WITHOUT the study prose (report_narrative.json source_md5 is stale)";;
@@ -327,15 +355,16 @@ publish() {
     printf '  "completed_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf unknown)"
     printf '  "conclusion": "%s",\n' "$(jesc "$CONC")"
     printf '  "artifacts": {\n    '
-    artifact_field report_html "$DIR/${LABEL}_report.html"; printf ',\n    '
-    artifact_field report_docx "$DIR/${LABEL}_report.docx"; printf ',\n    '
+    artifact_field report_html "$PUBLISHED_HTML"; printf ',\n    '
+    artifact_field report_docx "$WORD_REPORT"; printf ',\n    '
+    artifact_field report_draft_docx "$WORD_DRAFT"; printf ',\n    '
     artifact_field evidence "$DIR/output/report_evidence.json"; printf ',\n    '
     artifact_field context "$DIR/output/report_context.json"; printf ',\n    '
     artifact_field results_rds "$PUBLISHED_RDS"; printf '\n  },\n'
     printf '  "inputs": {\n    '
     artifact_field data "$MIR/$STAGED_DATA"; printf ',\n    '
     artifact_field template "$MIR/$RMD"; printf ',\n    '
-    artifact_field narrative "$DIR/report_narrative.json"; printf ',\n    '
+    artifact_field narrative "$MIR/report_narrative.json"; printf ',\n    '
     artifact_field metadata "$DIR/report_metadata.dcf"; printf ',\n    '
     artifact_field config "$MIR/pmx_config.R"; printf '\n  },\n'
     if [ "$NARR_STATE" = dropped ]; then
@@ -361,8 +390,8 @@ publish() {
   } > "$TMPMAN" 2>/dev/null && mv "$TMPMAN" "$MAN" 2>/dev/null && chmod a+r "$MAN" 2>/dev/null || rm -f "$TMPMAN" 2>/dev/null
   echo "${LABEL}_MANIFEST $MAN (status=ok conclusion=\"$CONC\")"
   if [ "$WORD" = 1 ] && [ "$NARR_STATE" = absent ]; then
-    echo "${LABEL}_NARRATIVE_REQUIRED analysis is complete; author Discussion and Conclusion before final delivery. Do not rerun the analysis or queue an R job to read its results."
-    echo "  node $HERE/report_narrative.mjs $DIR --brief"
+    echo "${LABEL}_NARRATIVE_REQUIRED HTML is complete. Author Discussion and Conclusion for Word using the published evidence, then refresh Word only."
+    printf 'RUN_STATE_NEXT node "%s/report_narrative.mjs" "%s" --brief; author both sections, validate, then run sh "%s/run_%s.sh" "%s" --word-only --async and collect the returned job.\n' "$HERE" "$DIR" "$HERE" "$FAM" "$DIR"
   fi
   # The job's own directories (output/ table/ figure/ and anything the Word step created) come back owned
   # by the WORKER, which chmods them 0755 (see the Sys.chmod block in the job script). Left that way, the
@@ -373,11 +402,13 @@ publish() {
   mirror_stage published "$MIR" "$2"
   echo "MIRROR_KEPT $MIR (staged for job $2; swept by age once finished)"
   if [ "${WORD_ENV_BROKEN:-0}" = 1 ]; then
-    echo "${LABEL}_HTML_OK_WORD_SKIPPED $DIR (image cannot load officer/ragg: ${LABEL}_report.html published, ${LABEL}_report.docx not built)"
-  elif [ "$WORD_ONLY" = 1 ]; then
-    echo "${LABEL}_RUN_OK $DIR (word-only refresh: published HTML reused, no render, no refit)"
-  else
+    echo "${LABEL}_HTML_OK_WORD_SKIPPED $DIR (image cannot load officer/ragg: ${LABEL}_report.html $HTML_PUBLICATION, ${LABEL}_report.docx not built)"
+  elif [ -n "$WORD_DRAFT" ]; then
+    echo "${LABEL}_DRAFT_READY $WORD_DRAFT"
+  elif [ -n "$WORD_REPORT" ]; then
     echo "${LABEL}_RUN_OK $DIR"
+  else
+    echo "${LABEL}_HTML_OK $DIR"
   fi
 }
 
@@ -412,14 +443,22 @@ else
   case "$DATA" in /*) ;; *) DATA="$DIR/$DATA";; esac
   [ -f "$DATA" ] || { echo "Missing data file $DATA" >&2; exit 2; }
   DATA_NAME=$(basename "$DATA")
+  if [ -z "$TEMPLATE" ] && [ -z "$CONFIG" ] && [ "$WORD_ONLY" = 0 ] &&
+     [ "$FAM" != regression ] && [ "$(cd "$(dirname "$DATA")" && pwd)" = "$DIR" ]; then
+    PUBLISHED_SETTINGS=$("$NODE" "$HERE/analysis_profiles.mjs" --prepare-published "$FAM" "$DIR/$DATA_NAME") || exit 2
+    if [ -n "$PUBLISHED_SETTINGS" ]; then
+      printf '%s\n' "$PUBLISHED_SETTINGS"
+      TEMPLATE="$WS/analyses_template/$TEMPLATE_REL"
+    fi
+  fi
   # Resolve identical input paths for the content guard and staging.
   if [ -z "$TEMPLATE" ]; then
-    TEMPLATE=$("$NODE" "$HERE/regression_layout.mjs" select-template "$DIR" "$WS/analyses_template/$FAM/$RMD" "$RMD") || exit 1
+    TEMPLATE=$("$NODE" "$HERE/regression_layout.mjs" select-template "$DIR" "$WS/analyses_template/$TEMPLATE_REL" "$RMD") || exit 1
   fi
   if [ "$WORD_ONLY" = 1 ] && [ -f "$DIR/$RMD" ]; then TEMPLATE="$DIR/$RMD"; fi
   case "$TEMPLATE" in /*) ;; *) TEMPLATE="$DIR/$TEMPLATE";; esac
   TEMPLATE_ORIGIN=study
-  [ "$TEMPLATE" != "$WS/analyses_template/$FAM/$RMD" ] || TEMPLATE_ORIGIN=toolkit
+  [ "$TEMPLATE" != "$WS/analyses_template/$TEMPLATE_REL" ] || TEMPLATE_ORIGIN=toolkit
   if [ -z "$CONFIG" ] && [ -f "$DIR/pmx_config.R" ]; then CONFIG="$DIR/pmx_config.R"; fi
   if [ -n "$CONFIG" ]; then case "$CONFIG" in /*) ;; *) CONFIG="$DIR/$CONFIG";; esac; fi
   if [ "$RERUN" = 0 ]; then
@@ -443,7 +482,7 @@ else
   fi
   if [ "$WORD_ONLY" = 0 ] && [ "$RERUN" = 0 ]; then
     PUB_HTML="$DIR/${LABEL}_report.html"
-    DONE_MIR=$(newest_complete_mirror) || DONE_MIR=""
+    DONE_MIR=$(newest_complete_render_mirror) || DONE_MIR=""
     MIR_INPUTS_OK=1
     if [ -n "$DONE_MIR" ]; then
       cmp -s "$DATA" "$DONE_MIR/$DATA_NAME" || MIR_INPUTS_OK=0
@@ -464,7 +503,6 @@ else
           echo "${LABEL}_COLLECT_FINISHED the finished run $MID in $DONE_MIR produced a $HTML that is not published yet; publishing it instead of rendering again (no worker time is used)" >&2
           MIRROR="$DONE_MIR"; ID="$MID"
           grep -q '^WORD=0' "$DONE_MIR/.pmx_run_state" && WORD=0
-          grep -q '^WORD_ONLY=1' "$DONE_MIR/.pmx_run_state" && WORD_ONLY=1
           publish "$MIRROR" "$ID"
           exit 0
         fi
@@ -522,7 +560,7 @@ else
   CONT_DIR=$(sh "$HERE/rpath.sh" container "$MIRROR") || exit 1
   cp "$DATA" "$MIRROR/$DATA_NAME" || exit 1
   if [ -z "$TEMPLATE" ]; then
-    TEMPLATE=$("$NODE" "$HERE/regression_layout.mjs" select-template "$DIR" "$WS/analyses_template/$FAM/$RMD" "$RMD") || exit 1
+    TEMPLATE=$("$NODE" "$HERE/regression_layout.mjs" select-template "$DIR" "$WS/analyses_template/$TEMPLATE_REL" "$RMD") || exit 1
   fi
   case "$TEMPLATE" in /*) ;; *) TEMPLATE="$DIR/$TEMPLATE";; esac
   cp "$TEMPLATE" "$MIRROR/$RMD" || exit 1

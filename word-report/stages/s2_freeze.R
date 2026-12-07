@@ -76,14 +76,11 @@ cpp_translate <- function(ctl,fam,kind=c("sim","ebe"),fit,effects) {
   contract <- local({
     p <- tempfile(fileext=".ctl"); writeLines(ctl,p); on.exit(unlink(p))
     source(file.path(.here,"..","..","analyses_template","tools","model_contract.R"),local=TRUE)
-    list(theta=pmx_theta_names(p),endpoints=pmx_native_endpoints(p))
+    list(theta=pmx_theta_names(p),endpoints=pmx_native_endpoints(p),
+      theta_values=vapply(code(blocks$THETA),pmx_theta_value,0))
   })
   theta_names <- contract$theta
-  theta_rows <- code(blocks$THETA)
-  theta_values <- vapply(theta_rows,function(l) {
-    z <- suppressWarnings(as.numeric(regmatches(l,gregexpr("[-+]?[0-9]*\\.?[0-9]+([eE][-+]?[0-9]+)?",l))[[1]]))
-    z <- z[is.finite(z)]; if(length(z)==1L) z[1] else z[2]
-  },0)
+  theta_values <- contract$theta_values
   omega <- as.matrix(fit$omega); neta <- nrow(omega)
   if(is.null(neta)) neta <- 0L
   cmts <- regmatches(paste(ctl,collapse=" "),gregexpr("COMP\\s*=\\s*\\(\\s*[A-Za-z_][A-Za-z0-9_]*",paste(ctl,collapse=" ")))[[1]]
@@ -247,6 +244,7 @@ cpp_translate <- function(ctl,fam,kind=c("sim","ebe"),fit,effects) {
         responses <- vapply(seq_along(captures),function(i) {
           e <- endpoint$named$endpoints[[i]]
           value <- captures[i]
+          if(identical(e$kind,"lnorm")) return(paste0(value," * exp(EPS(",e$eps,"))"))
           terms <- paste0(ifelse(e$kind=="prop",paste0(value," * "),""),"EPS(",e$eps,")")
           noise <- paste(terms,collapse=" + ")
           if(nzchar(e$test)) noise <- paste0("(",e$test," > 0.0 ? ",noise," : 0.0)")
@@ -288,9 +286,10 @@ if(!is.null(previous_sources) && (!all(c("File","Origin","MD5","SourceMD5") %in%
   stop("S2_SIMULATOR_PROVENANCE_INVALID: inspect simulators.dcf; do not infer ownership from a header")
 source_records <- list()
 cpp_needed <- character()
-for (tw in list(list(file = "final_model.cpp",   kind = "sim", what = "mrgsolve translation of the final model"),
-                list(file = paste0(FAM, "_ebe.cpp"), kind = "ebe", what = "EBE exposure simulator"))) {
-  dst <- if(tw$kind=="sim") abs_root(tw$file) else abs_root(gpath("html",tw$file))
+sim_files <- pmx_stage_simulators(FAM)
+for (kind in names(sim_files)) {
+  tw <- list(kind=kind,file=basename(sim_files[[kind]]))
+  dst <- abs_root(sim_files[[kind]])
   ctl_now <- res$ctl
   if (is.null(ctl_now) && file.exists(ctl_p)) ctl_now <- readLines(ctl_p, warn = FALSE)
   src <- tryCatch(cpp_translate(ctl_now,FAM,tw$kind,res$final,res$added),error=function(e)e)
@@ -328,9 +327,9 @@ for (tw in list(list(file = "final_model.cpp",   kind = "sim", what = "mrgsolve 
 ## family capture contract here, so an uncompilable or incomplete-authored simulator fails at
 ## freeze time with the compiler message instead of crashing the stage-4 knit much later.
 sim_bad <- character()
-for (tw in list(list(file = "final_model.cpp", fam = FAM, kind = "sim"),
-                list(file = paste0(FAM, "_ebe.cpp"), fam = FAM, kind = "ebe"))) {
-  dst <- if (identical(tw$file, "final_model.cpp")) abs_root(tw$file) else abs_root(gpath("html", tw$file))
+for (kind in names(sim_files)) {
+  tw <- list(kind=kind,fam=FAM)
+  dst <- abs_root(sim_files[[kind]])
   if (!file.exists(dst)) next
   chk <- pmx_check_simulator(dst, tw$fam, compile = TRUE, kind = tw$kind)
   if (isTRUE(chk$ok)) { cat("S2_SIMULATOR_OK ", rel_root(dst), "\n", sep = ""); next }
@@ -343,11 +342,11 @@ if (length(sim_bad)) stop("S2_SIMULATOR_INVALID: ", paste(unique(sim_bad), colla
   " data item the $TABLE reads, e.g. $INPUT DVID), keep the fitted parameters, or delete the file",
   " so stage 2 translates the control stream itself; then resume --from=s2.",
   call. = FALSE)
-required_cpp <- c(abs_root("final_model.cpp"),abs_root(gpath("html",paste0(FAM,"_ebe.cpp"))))
+required_cpp <- if(length(sim_files)) abs_root(unlist(sim_files,use.names=FALSE)) else character()
 cpp_needed <- unique(c(cpp_needed,rel_root(required_cpp[!file.exists(required_cpp)])))
 if(length(cpp_needed)) stop("S2_MODEL_CONTRACT_UNSUPPORTED: author only ",paste(cpp_needed,collapse=", "),
   "; source ",rel_root(ctl_fitted),"; preserve SCM/covariance; resume --from=s2. Do not refit.",call.=FALSE)
-write.dcf(do.call(rbind,source_records),provenance_p)
+if(length(source_records)) write.dcf(do.call(rbind,source_records),provenance_p)
 publish(res$base,"estimates","base")
 publish(res$final,"scm_final","final")
 cat("frozen: ", out_final, "\n         ", out_sel, "\n", sep = "")

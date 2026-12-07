@@ -81,6 +81,8 @@ pmx_report_native_rows <- function(fit) {
 # Native post-fit diagnostics use a private clone; no optimization/covariance call.
 pmx_report_native_table <- function(fit) {
   if(!inherits(fit,"nlmixr2FitCore")) return(NULL)
+  if(any(pmx_unbound_population(fit$ui)))
+    stop("REPORT_FIXED_POPULATION_UNBOUND: rerun this fit with the current fixed-THETA adapter before rebuilding diagnostics")
   snapshot <- function(x) list(theta=nlmixr2est::fixef(x),omega=x$omega,eta=x$etaMat,objf=x$objf)
   before <- snapshot(fit)
   native <- tryCatch({
@@ -438,6 +440,16 @@ pmx_vpc_records <- function(observed,simulated,nsim,keys=c("ID","time")) {
   for(i in reps) if(!identical(signature(simulated[simulated$rep==i,,drop=FALSE]),target))
     stop("PMX_VPC_RECORD_MISMATCH: replicate ",i," differs from observed subject-time-endpoint records")
   invisible(TRUE)
+}
+
+pmx_vpc_binning <- function(d,sim,bins=NULL) {
+  times <- unique(d$time)
+  if(length(times)<2L) stop("At least two observation times are required")
+  vpc <- tidyvpc::simulated(tidyvpc::observed(d,x=time,y=DV),sim,y=IPRED)
+  subjects_at_time <- vapply(split(d$ID,d$time),function(x) length(unique(x)),1L)
+  by_time <- if(is.null(bins)) all(subjects_at_time>=20L) else length(times)<=bins
+  if(by_time) return(tidyvpc::binning(vpc,bin=time))
+  tidyvpc::binning(vpc,bin="jenks",nbins=min(if(is.null(bins)) 12L else bins,length(times)))
 }
 
 # Data parameters belong to the frozen simulator, not just newly retained SCM effects.

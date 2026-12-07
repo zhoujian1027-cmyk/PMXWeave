@@ -13,11 +13,19 @@ The core PMXWeave toolkit is under 2 MB. The `example/` folder is an optional do
 
 ## Background jobs
 
-Long-running R jobs run in the background. When the agent harness sends a completion notification, the agent can resume from saved progress. Use one observer per job and avoid redundant status checks or duplicate submissions.
+Long-running R jobs run in the background. When the agent harness sends a completion notification, the agent can resume from saved progress. Use one observer per job. After an interruption, recover from the saved study state or exact job receipt. Pending narrative can reuse published analysis evidence.
+
+## Study configuration
+
+Use the regression or nonlinear mixed-effects workflow for a new study.
+The study configuration supplies the formulas or control stream, endpoints,
+covariate scope and report settings. All NLME models use one report template with
+model- and endpoint-specific diagnostics drawn from the frozen fit. NLME report filenames follow the input data name. See the
+[configuration examples](analyses_template/README.md) for both generic routes.
 
 ## Performance and customization
 
-By default, PMXWeave directs the agent to read only the knowledge base and the study directories you explicitly name. To customize these rules, ask the agent to edit `AGENTS.md`. Your agent application controls filesystem access and can use a local model or a supported online model API. 
+By default, PMXWeave directs the agent to read only the knowledge base and the study directories you explicitly name. To customize these rules, ask the agent to edit `AGENTS.md`. Your agent application controls filesystem access and can use a local model or a supported online model API.
 
 CPU time for parameter estimation is the main factor in how long model-fitting
 workflows take. The AI model's capabilities influence which base models it proposes
@@ -70,27 +78,14 @@ by the Word report. Save all outputs in the study directory.
 
 ## Local report generation benchmark
 
-The benchmark covered five synthetic studies, run one at a time.
-Runtimes vary with the dataset, model complexity, and computing environment.
-The test system had an AMD Ryzen 9 5900XT (16 cores, 32 threads), 125.7 GiB of DDR4 RAM
-visible to Linux, and an AMD Radeon RX 7900 XTX with 24 GiB of VRAM.
-
-Deepseek harness 0.2.0-rc.2 used Strata-rdna3 (Qwen3.8-Flash-Next with
-UD-Q4_K_XL quantization), with reasoning set to Low. The R worker used R 4.5.1,
-nlmixr2 7.0.1, nlmixr2est 7.1.0, rxode2 5.1.7.1, nonmem2rx 0.1.11,
-mrgsolve 2.0.1, rmarkdown 2.32, Pandoc 3.8.2.1, officer 0.7.6, and flextable 0.10.1.
-
-| Analysis | Start to Final HTML (min) | Start to Final Word (min) |
+| Synthetic study | HTML (min) | Word (min) |
 |---|---:|---:|
-| Population PK | 34.2 | 42.7 |
-| PK/PD | 20.8 | 24.3 |
-| TMDD | 45.2 | 48.8 |
-| Exposure–response | 10.9 | 10.9 |
-| Concentration–QTc | 12.2 | 12.2 |
-
-Reported times include agent preparation, R analysis, and any narrative
-revisions. The local agent handled model fitting, results interpretation, and
-recovery from simulator issues.
+| Population PK | 59.8 | 63.6 |
+| PK/PD | 28.0 | 31.5 |
+| TMDD | 28.2 | 31.5 |
+| Tumor growth inhibition (PK first) | 31.0 | 32.0 |
+| Exposure–response | 3.5 | 8.5 |
+| Concentration–QTc | 4.3 | 7.9 |
 
 ### Example figures
 

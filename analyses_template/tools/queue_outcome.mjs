@@ -50,7 +50,7 @@ export function simulatorRepairReady(dir,result) {
   };
   try {
     return rows.every(([,file,prior,source,frozen])=>
-      /^(?:final_model\.cpp|(?:02_html\/)?(?:ppk|pkpd|tmdd)_ebe\.cpp)$/.test(file) &&
+      /^(?:final_model\.cpp|(?:02_html\/)?[a-z][a-z0-9_-]*_ebe\.cpp)$/.test(file) &&
       /^(?:02_html\/)?artifacts\/s2\/final_fitted\.ctl$/.test(source) &&
       md5(source)===frozen && md5(file)!==null && md5(file)!==prior);
   } catch {return false;}

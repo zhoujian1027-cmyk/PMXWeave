@@ -6,8 +6,8 @@ contract_source <- if(length(contract_sources)) tail(contract_sources,1L) else f
 if(!file.exists(contract_source)) stop("MODEL_CONTRACT_PATH_REQUIRED: source from a file or set PMX_TOOLKIT to the complete workspace root")
 source(file.path(dirname(contract_source),"data_filters.R"),local=TRUE)
 source(file.path(dirname(contract_source),"screen_fit_identity.R"),local=TRUE)
-ctl_body <- function(path, key) {
-  txt <- tryCatch(readLines(path, warn = FALSE), error = function(e) character(0))
+ctl_body <- function(path, key, lines=NULL) {
+  txt <- if(is.null(lines)) tryCatch(readLines(path,warn=FALSE),error=function(e) character()) else lines
   if (!length(txt)) return(character(0))
   txt <- sub(";.*$", "", txt)
   hit <- grep(paste0("^\\s*\\$", key, "[^A-Za-z]"), txt, ignore.case = TRUE)
@@ -23,15 +23,24 @@ ctl_body <- function(path, key) {
   b[1] <- sub(paste0("^\\s*\\$", key, "[[:space:]]*"), "", b[1], ignore.case = TRUE)
   b
 }
-ctl_sigma_sd <- function(path) {
-  b <- ctl_body(path, "SIGMA")
-  if(any(grepl("BLOCK|SAME|FIX",b,ignore.case=TRUE))) stop("Residual covariance/FIX requires explicit handling")
-  if (!length(b)) return(numeric(0))
-  t <- unlist(strsplit(b, "[,[:space:]]+")); t <- t[nzchar(t)]
-  v <- suppressWarnings(as.numeric(t)); v <- v[!is.na(v)]
-  if (!length(v)) return(numeric(0))
-  pmax(sqrt(pmax(v, 0)), 0.01)
+ctl_sigma_entries <- function(path) {
+  body <- trimws(ctl_body(path,"SIGMA"))
+  body <- body[nzchar(body)]
+  if(any(grepl("\\b(BLOCK|SAME)\\b",body,ignore.case=TRUE)))
+    stop("Residual covariance requires explicit handling")
+  fixed <- grepl("\\s+FIX(ED)?$",body,ignore.case=TRUE)
+  value <- suppressWarnings(as.numeric(sub("\\s+FIX(ED)?$","",body,ignore.case=TRUE)))
+  if(any(fixed & (!is.finite(value) | value<=0)))
+    stop("Fixed SIGMA requires one positive variance per line")
+  if(!any(fixed)) {
+    value <- suppressWarnings(as.numeric(unlist(strsplit(body,"[,[:space:]]+"))))
+    value <- value[is.finite(value)]
+    fixed <- rep(FALSE,length(value))
+  }
+  if(anyNA(value)) stop("Use one diagonal SIGMA variance per line with FIX")
+  list(sd=ifelse(fixed,sqrt(pmax(value,0)),pmax(sqrt(pmax(value,0)),0.01)),fixed=which(fixed))
 }
+ctl_sigma_sd <- function(path) ctl_sigma_entries(path)$sd
 ctl_obs_cmt <- function(path) {
   mb <- paste(ctl_body(path,"MODEL"),collapse=" ")
   comps <- unlist(regmatches(mb,gregexpr("COMP(?:ARTMENT)?\\s*=\\s*\\([^)]*\\)",mb,ignore.case=TRUE,perl=TRUE)))
@@ -157,14 +166,23 @@ pmx_named_error <- function(lines) {
       if(!grepl("^LOG\\([0-9.]+\\)$",fallback)) return(NULL)
       pred <- paste0("LOG(IFELSE(",test,">0,",test,",",sub("^LOG\\((.+)\\)$","\\1",fallback),"))")
     } else if(grepl("\\b(?:F|IPRED|Y|EPS)\\b",pred,perl=TRUE)) return(NULL)
-    term <- regmatches(y,regexec("^IPRED(?:\\+IPRED\\*EPS\\(([0-9]+)\\))?(?:\\+EPS\\(([0-9]+)\\))?$",y))[[1]]
-    if(!length(term)) return(NULL)
-    indices <- which(nzchar(term[-1L]))
-    if(!length(indices)) return(NULL)
+    multiplicative <- regmatches(y,regexec("^IPRED\\*EXP\\(EPS\\(([0-9]+)\\)\\)$",y))[[1]]
+    if(length(multiplicative)) {
+      if(nzchar(test) || grepl("^LOG\\(",pred)) return(NULL)
+      eps <- as.integer(multiplicative[2L])
+      kind <- "lnorm"
+    } else {
+      term <- regmatches(y,regexec("^IPRED(?:\\+IPRED\\*EPS\\(([0-9]+)\\))?(?:\\+EPS\\(([0-9]+)\\))?$",y))[[1]]
+      if(!length(term)) return(NULL)
+      indices <- which(nzchar(term[-1L]))
+      if(!length(indices)) return(NULL)
+      eps <- as.integer(term[indices+1L])
+      kind <- c("prop","add")[indices]
+    }
     endpoints[[length(endpoints)+1L]] <- list(variable=sel[2L],level=sel[3L],prediction=pred,
-        eps=as.integer(term[indices+1L]),kind=c("prop","add")[indices],test=test)
+        eps=eps,kind=kind,test=test)
   }
-  if(length(endpoints)!=2L) return(NULL)
+  if(length(endpoints)<2L) return(NULL)
   list(preamble=preamble,endpoints=endpoints)
 }
 
@@ -382,17 +400,16 @@ pmx_input_drop_ctl <- function(ctl, path, label = "final_model.ctl", data_ctl = 
   lines
 }
 
-pmx_theta_names <- function(ctl) {
-  b <- ctl_body(ctl, "THETA"); b <- b[nzchar(trimws(b))]
+pmx_theta_names <- function(ctl, lines=readLines(ctl,warn=FALSE)) {
+  b <- ctl_body(key="THETA",lines=lines); b <- b[nzchar(trimws(b))]
   if (!length(b)) stop("Missing $THETA")
   nm <- paste0("THETA", seq_along(b))
-  pk <- ctl_body(ctl, "PK")
+  pk <- ctl_body(key="PK",lines=lines)
   for (l in pk) {
     m <- regmatches(l, regexec("^\\s*([A-Za-z][A-Za-z0-9_]*)\\s*=\\s*THETA\\(\\s*([0-9]+)\\s*\\)", l, ignore.case = TRUE))[[1]]
     if (length(m) && as.integer(m[3]) <= length(nm)) nm[as.integer(m[3])] <- m[2]
   }
-  txt <- readLines(ctl, warn = FALSE)
-  for (l in txt) {
+  for (l in lines) {
     m <- regmatches(l, regexec(";\\s*THETA\\(([0-9]+)\\)\\s+([A-Za-z][A-Za-z0-9_]*)", l, ignore.case = TRUE))[[1]]
     if (length(m) && as.integer(m[2]) <= length(nm)) nm[as.integer(m[2])] <- m[3]
   }
@@ -447,7 +464,10 @@ pmx_endpoint <- function(ctl) {
     if(length(sds)!=length(residual)) stop("Residual initials cannot be mapped from SIGMA; provide PMX_RESID_INIT")
     names(sds) <- residual
   }
-  list(lines=lines,sds=sds)
+  fixed <- paste0("sd",ctl_sigma_entries(ctl)$fixed)
+  fixed <- intersect(fixed,names(sds))
+  if(nzchar(override) && length(fixed)) stop("PMX_RESID_INIT cannot override fixed SIGMA")
+  list(lines=lines,sds=sds,fixed=fixed)
 }
 
 pmx_attach_endpoints <- function(ui, ep) {
@@ -458,21 +478,92 @@ pmx_attach_endpoints <- function(ui, ep) {
     if(length(original)==1L)
       ui <- do.call(rxode2::rxRename, list(.data=ui,nmcmt=as.name(original)))
   }
-  set_resid_init(ui,ep$sds)
+  ui <- set_resid_init(ui,ep$sds)
+  if(length(ep$fixed)) {
+    edits <- sprintf("%s = fix(%s)",ep$fixed,pmx_ctl_number(ep$sds[ep$fixed]))
+    ui <- eval(parse(text=paste0("ini(ui, ",paste(edits,collapse=", "),")")))
+  }
+  ui
+}
+
+pmx_theta_record_indices <- function(lines) {
+  headers <- grep("^\\s*\\$",lines)
+  start <- grep("^\\s*\\$THETA\\b",lines,ignore.case=TRUE)
+  if(length(start)!=1L) return(integer())
+  end <- min(c(headers[headers>start],length(lines)+1L))
+  rows <- seq.int(start,end-1L)
+  rows[nzchar(trimws(sub(";.*$","",lines[rows]))) & rows!=start]
+}
+
+pmx_theta_value <- function(record,fixed_only=FALSE) {
+  code <- toupper(trimws(sub(";.*$","",record)))
+  fixed <- grepl("\\bFIX(?:ED)?\\b",code,perl=TRUE)
+  code <- gsub("\\bFIX(?:ED)?\\b","",code,perl=TRUE)
+  tokens <- strsplit(trimws(gsub("[()]","",code)),"[,[:space:]]+")[[1]]
+  values <- suppressWarnings(as.numeric(chartr("D","E",tokens)))
+  pinned <- length(values)==3L && isTRUE(values[1]==values[3])
+  if(pinned && !fixed && !isTRUE(values[1]==values[2]))
+    stop("A THETA with identical bounds must start at the fixed value")
+  if(fixed_only && !fixed && !pinned) return(NA_real_)
+  if(length(values)>1L) values[2] else values[1]
+}
+
+pmx_fixed_theta <- function(lines) {
+  lines <- pmx_expand_records(lines)
+  rows <- pmx_theta_record_indices(lines)
+  values <- vapply(lines[rows],pmx_theta_value,0,fixed_only=TRUE)
+  keep <- is.finite(values)
+  nm <- if(any(keep)) pmx_theta_names(lines=lines)[keep] else character()
+  label <- trimws(sub(";?\\s*PMX_FIXED\\s*:.*$","",sub("^[^;]*;?","",lines[rows[keep]]),ignore.case=TRUE))
+  data.frame(name=nm,value=unname(values[keep]),label=label,stringsAsFactors=FALSE)
+}
+
+pmx_theta_key <- function(names) tolower(sub("^t[.]","",names,ignore.case=TRUE))
+
+pmx_fixed_coefficients <- function(estimate,held,prefix="") {
+  missing <- !pmx_theta_key(held$name) %in% pmx_theta_key(names(estimate))
+  if(!any(missing)) return(estimate)
+  c(estimate,setNames(held$value[missing],paste0(prefix,held$name[missing])))
+}
+
+pmx_explicit_fixed_theta <- function(lines) {
+  for(i in pmx_theta_record_indices(lines)) {
+    code <- sub(";.*$","",lines[i])
+    if(grepl("\\bFIX(?:ED)?\\b",code,ignore.case=TRUE,perl=TRUE)) next
+    value <- pmx_theta_value(code,fixed_only=TRUE)
+    if(is.finite(value)) lines[i] <- paste(pmx_ctl_number(value,17L),"FIX",sub("^[^;]*","",lines[i]))
+  }
+  lines
+}
+
+pmx_unbound_population <- function(ui) {
+  ini <- ui$iniDf
+  mixture <- tryCatch(ui$mixProbs,error=function(e) NULL)
+  with(ini,!is.na(ntheta) & is.na(err) & fix & !name %in% mixture)
+}
+
+pmx_bind_fixed_population <- function(ui) {
+  if(!any(pmx_unbound_population(ui))) return(ui)
+  if(!"rxFixPop" %in% getNamespaceExports("rxode2"))
+    stop("FIXED_POPULATION: update rxode2 to use rxFixPop for fixed THETA coefficients")
+  bound <- rxode2::rxFixPop(ui,returnNull=TRUE)
+  if(is.null(bound) || any(pmx_unbound_population(bound)))
+    stop("FIXED_POPULATION: fixed THETA coefficients could not be bound")
+  bound
 }
 
 pmx_build_ui <- function(ctl, effects) {
   pmx_check_indexed_eta(ctl)
   pmx_validate_ctl(ctl)
-  edited <- nonmem_add_cov(pmx_expand_records(readLines(ctl, warn = FALSE)), effects)
-  work <- "_scm_model.ctl"; writeLines(edited$lines, work)
-  on.exit(unlink(work), add = TRUE)
+  edited <- nonmem_add_cov(pmx_expand_records(readLines(ctl,warn=FALSE)),effects)
+  work <- "_scm_model.ctl"
+  writeLines(pmx_explicit_fixed_theta(edited$lines),work)
+  on.exit(unlink(work),add=TRUE)
   ep <- pmx_endpoint(work)
-  m <- nonmem2rx::nonmem2rx(work, lst = ".res", save = FALSE, validate = FALSE,
-                 thetaNames = pmx_theta_names(work),etaNames=pmx_eta_names(work))
-  pmx_attach_endpoints(m,ep)
+  m <- nonmem2rx::nonmem2rx(work,lst=".res",save=FALSE,validate=FALSE,
+    thetaNames=pmx_theta_names(work),etaNames=pmx_eta_names(work))
+  pmx_bind_fixed_population(pmx_attach_endpoints(m,ep))
 }
-
 
 # Imported CMT labels select original NONMEM branches, not necessarily rxode2 endpoints.
 pmx_endpoint_data <- function(ui, dat) {
@@ -500,14 +591,18 @@ pmx_endpoint_data <- function(ui, dat) {
 }
 
 pmx_endpoint_policy <- function(ctl) {
-  if(sum(grepl("~",pmx_endpoint(ctl)$lines,fixed=TRUE))<2L) return(NULL)
-  policy <- list(version="rx-endpoints-1",adapter=paste(deparse(body(pmx_endpoint_data)),collapse="\n"))
-  if(any(grepl("\\bCMT\\b",ctl_body(ctl,"ERROR"),ignore.case=TRUE)))
-    policy$cmt_normalization <- paste(deparse(body(pmx_attach_endpoints)),collapse="\n")
-  policy
+  policy <- list()
+  if(nrow(pmx_fixed_theta(readLines(ctl,warn=FALSE)))) policy$fixed_population <- "fixed-by-name-1"
+  if(sum(grepl("~",pmx_endpoint(ctl)$lines,fixed=TRUE))>=2L) {
+    policy$version <- "rx-endpoints-1"
+    policy$adapter <- paste(deparse(body(pmx_endpoint_data)),collapse="\n")
+    if(any(grepl("\\bCMT\\b",ctl_body(ctl,"ERROR"),ignore.case=TRUE)))
+      policy$cmt_normalization <- paste(deparse(body(pmx_attach_endpoints)),collapse="\n")
+  }
+  if(length(policy)) policy else NULL
 }
 
-pmx_default_candidates <- function(ctl, dat, refs, configured = NULL) {
+pmx_default_candidates <- function(ctl, dat, refs, configured = NULL, targets = NULL) {
   pk <- ctl_body(ctl, "PK")
   assigned <- function(name) {
     lines <- pk[grepl(paste0("^\\s*",name,"\\s*="),pk,ignore.case=TRUE)]
@@ -529,6 +624,15 @@ pmx_default_candidates <- function(ctl, dat, refs, configured = NULL) {
   # Canonical names are fallback aliases only when the structural role is unavailable.
   if(!length(central_tv)) central_tv <- theta_tv[toupper(theta_tv) %in% c("TVVC","TVV1","TVV")]
   params <- theta_tv[toupper(theta_tv) %in% toupper(c("TVCL",central_tv))]
+  scope <- "CL/central-volume THETA symbols"
+  if(!is.null(targets)) {
+    direct <- unique(sub("^\\s*([A-Za-z][A-Za-z0-9_]*)\\s*=.*$","\\1",
+      pk[grepl("^\\s*[A-Za-z][A-Za-z0-9_]*\\s*=\\s*THETA\\(\\s*[0-9]+\\s*\\)",pk,ignore.case=TRUE)]))
+    unknown <- setdiff(toupper(targets),toupper(direct))
+    if(length(unknown)) stop("SCM_PARAMETER_SCOPE: SCM_PARAMETERS must be direct $PK THETA symbols: ",paste(unknown,collapse=", "))
+    params <- direct[match(toupper(targets),toupper(direct))]
+    scope <- "study-declared THETA symbols"
+  }
   reserved <- c("id","time","dv","lndv","logdv","ln_dv","log_dv","amt","rate","evid","cmt","dvid","nmdvid","nmcmt","mdv","ii","addl","ss","occ",
     "study","studyid","studyn","usubjid","subjid","sid","date","datetime","tad","tfd","visit","visitnum",
     "blq","lloq","uloq","limit","cens","exclf","excl","drop","skip","dose","ady","doseid","dosenum")
@@ -546,10 +650,10 @@ pmx_default_candidates <- function(ctl, dat, refs, configured = NULL) {
   }
   if(length(declared_params)) {
     if(!length(params))
-      stop("SCM_PARAMETER_SCOPE: cannot resolve the CL/central-volume THETA symbols from $PK; preserve the model and resolve the mapping",call.=FALSE)
+      stop("SCM_PARAMETER_SCOPE: no ",scope," were declared or resolved",call.=FALSE)
     resolved <- vapply(declared_params,match_param,character(1))
     if(anyNA(resolved))
-      stop("SCM_PARAMETER_SCOPE: covariates.csv param must be the exact CL/central-volume THETA symbol from $PK (",paste(params,collapse=", "),"); unsupported targets: ",paste(declared_params[is.na(resolved)],collapse=", "),". A derived parameter name such as CL or VC is not a THETA symbol",call.=FALSE)
+      stop("SCM_PARAMETER_SCOPE: covariates.csv param must be the exact declared THETA symbol from $PK (",paste(params,collapse=", "),"); unsupported targets: ",paste(declared_params[is.na(resolved)],collapse=", "),". A derived parameter name such as CL or VC is not a THETA symbol",call.=FALSE)
     # Keep the exact $PK spelling so downstream builders never lose a pair to a case difference.
     for(i in seq_along(configured)) {
       nm <- names(configured[[i]]$eff)
@@ -566,7 +670,7 @@ pmx_default_candidates <- function(ctl, dat, refs, configured = NULL) {
     keep <- list()
     for (p in names(cd$eff)) {
       if(!toupper(p) %in% toupper(params))
-        stop("SCM_PARAMETER_SCOPE: use the exact CL/central-volume THETA names from $PK (",paste(params,collapse=", "),"); unsupported targets: ",p)
+        stop("SCM_PARAMETER_SCOPE: use the exact declared THETA names from $PK (",paste(params,collapse=", "),"); unsupported targets: ",p)
       for (e in cd$eff[[p]]) {
         cov <- tolower(trimws(e$cov))
         col <- match(cov, tolower(names(dat)))
@@ -614,7 +718,9 @@ pmx_frozen_ctl <- function(ctl, fit, effects=list(), digits=12L, partial=FALSE) 
   for (i in seq_along(lines)) {
     if (grepl("^\\s*\\$", lines[i])) block <- toupper(sub("^\\s*\\$([A-Za-z0-9]+).*$", "\\1", lines[i]))
     if (block != "THETA" || grepl("^\\s*;|^\\s*\\$", lines[i]) || !nzchar(trimws(sub(";.*", "", lines[i])))) next
-    k <- k+1L; hit <- match(tolower(nm[k]), key)
+    k <- k+1L
+    if(is.finite(pmx_theta_value(lines[i],fixed_only=TRUE))) next
+    hit <- match(tolower(nm[k]), key)
     if (is.na(hit) || !is.finite(fe[hit])) {
       # partial = warm-start mode: an appended covariate effect has no fitted THETA yet.
       if (isTRUE(partial)) next else stop("Missing fitted THETA: ", nm[k])
@@ -669,11 +775,13 @@ pmx_frozen_ctl <- function(ctl, fit, effects=list(), digits=12L, partial=FALSE) 
         if(length(pos)!=row) stop("OMEGA BLOCK requires one lower-triangle row per line")
         v <- om[offset+row, offset+seq_len(row)]
       } else { if(length(pos)!=1L) stop("Diagonal OMEGA requires one value per line"); offset <- offset+1L; v <- om[offset,offset] }
+      if(any(toupper(vals) %in% c("FIX","FIXED"))) next
       vals[pos] <- pmx_ctl_number(v,omega_digits)
       lines[i] <- paste(paste(vals,collapse=" "),if(grepl(";",lines[i]))sub("^[^;]*","",lines[i])else "")
     } else if (block=="SIGMA") {
       if(grepl("BLOCK|SAME",s,ignore.case=TRUE)) stop("Residual covariance needs an explicit export hook")
       sig <- sig+1L
+      if(grepl("\\bFIX(?:ED)?\\b",s,ignore.case=TRUE,perl=TRUE)) next
       if(sig>length(sd_names)) stop("SIGMA and endpoint residual parameters disagree")
       hit <- match(tolower(sd_names[sig]),key)
       if(is.na(hit)) stop("Missing fitted residual parameter ",sd_names[sig])
@@ -753,7 +861,7 @@ pmx_configure_model <- function(model, ctl, data) {
   ep <- pmx_endpoint(ctl)
   residual_names <- unique(unlist(regmatches(paste(ep$lines,collapse=" "),gregexpr("sd[A-Za-z0-9_]*",paste(ep$lines,collapse=" ")))))
   model$residual <- setNames(rep("Residual error standard deviation",length(residual_names)),residual_names)
-  model$candidates <- function(ref,configured=NULL) pmx_default_candidates(ctl,model$read_data(data),ref,configured)
+  model$candidates <- function(ref,configured=NULL) pmx_default_candidates(ctl,model$read_data(data),ref,configured,model$scm_parameters)
   model$ctl_out <- function(final,chosen,refs,added) pmx_frozen_ctl(ctl,final,added)
   model
 }

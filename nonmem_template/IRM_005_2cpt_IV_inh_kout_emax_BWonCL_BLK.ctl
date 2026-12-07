@@ -1,4 +1,4 @@
-$PROBLEM Indirect Response (inh_kout, emax) 2-cpt IV | FOCE
+$PROBLEM Indirect Response (inh_kout, emax) 2-cpt IV | FOCE | response increases
 
 $INPUT ID TIME DV AMT EVID CMT MDV ADDL II RATE STUDYID BW
 
@@ -33,7 +33,7 @@ R0 = TVR0 * EXP(ETA(6))
 KOUT = TVKOUT
 KIN = R0 * KOUT
 A_0(3) = R0
-IMAX = TVIMAX * EXP(ETA(5))
+IMAX = TVIMAX/(TVIMAX + (1-TVIMAX)*EXP(-ETA(5)))
 IC50 = THETA(8)
 S1 = VC
 
@@ -71,7 +71,7 @@ $THETA
 (0, 50) ; THETA(4) TVVP
 (0, 10) ; THETA(5) TVR0
 (0, 0.1) ; THETA(6) TVKOUT
-(0, 1) ; THETA(7) TVIMAX
+(0, 0.8, 1) ; THETA(7) TVIMAX
 (0, 100) ; THETA(8) TVIC50
 
 $OMEGA

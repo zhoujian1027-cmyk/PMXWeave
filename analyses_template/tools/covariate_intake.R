@@ -1,3 +1,59 @@
+if(!exists("pmx_is_type",mode="function")) {
+  call_files <- vapply(sys.frames(),function(frame) {
+    p <- frame$ofile
+    if(is.character(p) && length(p)) p[1L] else ""
+  },"")
+  entry <- call_files[basename(call_files)=="covariate_intake.R" & file.exists(call_files)]
+  if(!length(entry)) stop("Source covariate_intake.R from the toolkit")
+  .intake_source <- normalizePath(tail(entry,1L),mustWork=TRUE)
+  source(file.path(dirname(.intake_source),"..","..","word-report","analysis_profiles.R"),local=TRUE)
+}
+pmx_covariate_rse_limit <- function(value=100) {
+  if(!is.numeric(value) || length(value)!=1L || !is.finite(value) || value<=0)
+    stop("SCM_MAX_RSE must be a single positive percentage")
+  value
+}
+
+pmx_coefficient_rse <- function(estimate,se) {
+  out <- rep(NA_real_,length(estimate))
+  valid <- is.finite(estimate) & estimate!=0 & is.finite(se) & se>0
+  out[valid] <- 100*se[valid]/abs(estimate[valid])
+  out
+}
+
+pmx_regression_covariate_rse <- function(fit,variables) {
+  if(!length(variables)) return(setNames(numeric(),variables))
+  out <- setNames(rep(NA_real_,length(variables)),variables)
+  if(is.null(fit)) return(out)
+  x <- tryCatch(stats::model.matrix(fit),error=function(e) NULL)
+  terms <- attr(stats::terms(fit),"term.labels")
+  idx <- attr(x,"assign")
+  if(is.null(idx) || length(attr(x,"col.dropped"))) return(out)
+  beta <- if(inherits(fit,"merMod")) lme4::fixef(fit) else stats::coef(fit)
+  vc <- tryCatch(as.matrix(stats::vcov(fit)),error=function(e) NULL)
+  if(is.null(vc)) return(out)
+  for(i in seq_along(variables)) {
+    cols <- colnames(x)[idx %in% match(variables[i],terms)]
+    if(!length(cols)) next
+    variance <- diag(vc)[cols]
+    se <- sqrt(ifelse(is.finite(variance) & variance>0,variance,NA_real_))
+    rse <- pmx_coefficient_rse(beta[cols],se)
+    if(all(is.finite(rse))) out[i] <- max(rse)
+  }
+  out
+}
+
+pmx_rse_issue <- function(rse,limit) {
+  if(any(!is.finite(rse))) return("RSE unavailable")
+  if(any(rse>limit)) return("RSE above limit")
+  ""
+}
+
+pmx_rse_worst <- function(rse,limit) {
+  if(!nzchar(pmx_rse_issue(rse,limit))) return(character())
+  names(rse)[which.max(ifelse(is.finite(rse),rse,Inf))]
+}
+
 # Shared report intake: semantic selection belongs to the agent, not a column-name guesser.
 pmx_covariate_intake <- function(config, family, envir=parent.frame(), audit=TRUE) {
   fail <- function(message) stop("PMX_COVARIATE_INTAKE_REQUIRED: ", message, call.=FALSE)
@@ -19,7 +75,7 @@ pmx_covariate_intake <- function(config, family, envir=parent.frame(), audit=TRU
   omitted <- review$role=="excluded"
   if(any(is.na(review$reason[omitted]) | !nzchar(trimws(review$reason[omitted]))))
     fail("every excluded field needs its data/role reason or the explicit user restriction")
-  if(family!="cqtc" && any(review$role=="prespecified"))
+  if(!family %in% c("cqtc","regression","nlme") && any(review$role=="prespecified"))
     fail("prespecified is reserved for c-QTc base adjustments; retain each fit-family variable's continuous/categorical role and declare both parameter pairs, including existing base effects")
   names_for <- function(role) review$variable[review$role %in% role]
   declared <- function(name) {
@@ -47,7 +103,7 @@ pmx_covariate_intake <- function(config, family, envir=parent.frame(), audit=TRU
     if(!same(setdiff(want,tolower(prescribed)),optional) ||
        !same(cats,names_for("categorical")))
       fail("cov_want/cov_categorical must match the reviewed optional fields; preserve baseline QTcF in mandatory_cov")
-  } else if(!family %in% c("ppk","pkpd","tmdd")) fail("unknown report family")
+  } else if(!pmx_is_type(family,"nlme") && family!="regression") fail("unknown report family")
   # Apply study overrides only after validating explicit declarations, never example defaults.
   list2env(as.list(cfg,all.names=TRUE),envir=envir)
   if(audit) {
@@ -75,7 +131,7 @@ pmx_covariate_pair_coverage <- function(configured, review, params) {
   if(!is.null(excluded) && nrow(excluded)) have <- c(have,key(excluded$param,excluded$covariate))
   grid <- expand.grid(param=params,covariate=included,stringsAsFactors=FALSE)
   missing <- setdiff(key(grid$param,grid$covariate),have)
-  if(length(included) && !length(params)) stop("SCM_PARAMETER_SCOPE: cannot resolve the CL/central-volume THETA symbols from $PK; preserve the model and resolve the mapping",call.=FALSE)
-  if(length(missing)) stop("SCM_SCOPE_INCOMPLETE: declare every reviewed covariate on the model's CL and central-volume THETA symbols (",paste(params,collapse=", "),") in covariates.csv; missing ",paste(missing,collapse=", "),call.=FALSE)
+  if(length(included) && !length(params)) stop("SCM_PARAMETER_SCOPE: declare at least one valid THETA target for the reviewed candidates",call.=FALSE)
+  if(length(missing)) stop("SCM_SCOPE_INCOMPLETE: declare every reviewed covariate on the configured THETA symbols (",paste(params,collapse=", "),") in covariates.csv; missing ",paste(missing,collapse=", "),call.=FALSE)
   invisible(TRUE)
 }
