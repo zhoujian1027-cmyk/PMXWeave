@@ -78,6 +78,20 @@ by the Word report. Save all outputs in the study directory.
 
 ## Local report generation benchmark
 
+### Original benchmark environment (v0.1.0)
+
+The benchmark covered five synthetic studies, run one at a time.
+Runtimes vary with the dataset, model complexity, and computing environment.
+The test system had an AMD Ryzen 9 5900XT (16 cores, 32 threads), 125.7 GiB of DDR4 RAM
+visible to Linux, and an AMD Radeon RX 7900 XTX with 24 GiB of VRAM.
+
+Deepseek harness 0.2.0-rc.2 used Strata-rdna3 (Qwen3.8-Flash-Next with
+UD-Q4_K_XL quantization), with reasoning set to Low. The R worker used R 4.5.1,
+nlmixr2 7.0.1, nlmixr2est 7.1.0, rxode2 5.1.7.1, nonmem2rx 0.1.11,
+mrgsolve 2.0.1, rmarkdown 2.32, Pandoc 3.8.2.1, officer 0.7.6, and flextable 0.10.1.
+
+### Current benchmark timings (v0.2.0)
+
 | Synthetic study | HTML (min) | Word (min) |
 |---|---:|---:|
 | Population PK | 59.8 | 63.6 |
