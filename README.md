@@ -15,14 +15,6 @@ The core PMXWeave toolkit is under 2 MB. The `example/` folder is an optional do
 
 Long-running R jobs run in the background. When the agent harness sends a completion notification, the agent can resume from saved progress. Use one observer per job. After an interruption, recover from the saved study state or exact job receipt. Pending narrative can reuse published analysis evidence.
 
-## Study configuration
-
-Use the regression or nonlinear mixed-effects workflow for a new study.
-The study configuration supplies the formulas or control stream, endpoints,
-covariate scope and report settings. All NLME models use one report template with
-model- and endpoint-specific diagnostics drawn from the frozen fit. NLME report filenames follow the input data name. See the
-[configuration examples](analyses_template/README.md) for both generic routes.
-
 ## Performance and customization
 
 By default, PMXWeave directs the agent to read only the knowledge base and the study directories you explicitly name. To customize these rules, ask the agent to edit `AGENTS.md`. Your agent application controls filesystem access and can use a local model or a supported online model API.
